@@ -1,0 +1,761 @@
+import ApplicationServices
+import CoreFoundation
+import Darwin
+import Dispatch
+import Foundation
+import IOKit.hid
+
+setbuf(stderr, nil)
+signal(SIGHUP, SIG_IGN)
+atexit {
+    fputs("VN11 bridge exiting\n", stderr)
+    fflush(stderr)
+}
+
+final class ReportBuffer {
+    let pointer: UnsafeMutablePointer<UInt8>
+    let length: Int
+
+    init(length: Int) {
+        self.length = length
+        self.pointer = UnsafeMutablePointer<UInt8>.allocate(capacity: length)
+        self.pointer.initialize(repeating: 0, count: length)
+    }
+
+    deinit {
+        pointer.deallocate()
+    }
+}
+
+final class BridgeState {
+    var gestureActive = false
+    var sawZoomGesture = false
+    var okKeyDown = false
+    var startX = 0
+    var startY = 0
+    var lastX = 0
+    var lastY = 0
+    var zoomStartMetric = 0
+    var zoomLastMetric = 0
+    var lastFire = Date.distantPast
+    var lastShutterFire = Date.distantPast
+    var lastGeminiFire = Date.distantPast
+    var lastClaudeFire = Date.distantPast
+    var lastFunctionFire = Date.distantPast
+    var hasPendingUpClick = false
+    var pendingUpClickToken = 0
+    var hasPendingDownClick = false
+    var pendingDownClickToken = 0
+    var hasPendingRightClick = false
+    var pendingRightClickToken = 0
+
+    func begin(x: Int, y: Int, mode: UInt8, zoomMetric: Int) {
+        gestureActive = true
+        sawZoomGesture = mode == 0x07
+        startX = x
+        startY = y
+        lastX = x
+        lastY = y
+        zoomStartMetric = zoomMetric
+        zoomLastMetric = zoomMetric
+    }
+
+    func update(x: Int, y: Int, mode: UInt8, zoomMetric: Int) {
+        if mode == 0x07 {
+            sawZoomGesture = true
+        }
+        lastX = x
+        lastY = y
+        zoomLastMetric = zoomMetric
+    }
+
+    func resetGesture() {
+        gestureActive = false
+        sawZoomGesture = false
+        startX = 0
+        startY = 0
+        lastX = 0
+        lastY = 0
+        zoomStartMetric = 0
+        zoomLastMetric = 0
+    }
+}
+
+final class DeviceContext {
+    let product: String
+    let startedAt = Date()
+    let state = BridgeState()
+
+    init(product: String) {
+        self.product = product
+    }
+}
+
+var buffers: [ReportBuffer] = []
+var contexts: [DeviceContext] = []
+var registeredDeviceKeys = Set<String>()
+let leftControlKeyCode: CGKeyCode = 59
+let rightControlKeyCode: CGKeyCode = 62
+let returnKeyCode: CGKeyCode = 36
+let leftCommandKeyCode: CGKeyCode = 55
+let qKeyCode: CGKeyCode = 12
+let wKeyCode: CGKeyCode = 13
+let spaceKeyCode: CGKeyCode = 49
+let leftArrowKeyCode: CGKeyCode = 123
+let rightArrowKeyCode: CGKeyCode = 124
+let debounceSeconds = 0.35
+let upDoubleClickSeconds = 0.38
+let downDoubleClickSeconds = 0.38
+let rightDoubleClickSeconds = 0.38
+let shutterDebounceSeconds = 0.8
+let geminiDebounceSeconds = 1.0
+let functionDebounceSeconds = 0.5
+let logRawReports = false
+let bridgeDirectory = FileManager.default.currentDirectoryPath
+let focusCodexScript = "\(bridgeDirectory)/focus_codex.sh"
+let openGeminiScript = "\(bridgeDirectory)/open_gemini.sh"
+let openClaudeScript = "\(bridgeDirectory)/open_claude.sh"
+let openYoutubeFunctionScript = "\(bridgeDirectory)/open_youtube_function.sh"
+let openSlackChannelScript = "\(bridgeDirectory)/open_slack_channel.sh"
+
+func intProperty(_ device: IOHIDDevice, _ key: CFString) -> Int? {
+    guard let value = IOHIDDeviceGetProperty(device, key) else {
+        return nil
+    }
+
+    if CFGetTypeID(value) == CFNumberGetTypeID() {
+        var result = 0
+        CFNumberGetValue((value as! CFNumber), .intType, &result)
+        return result
+    }
+
+    return nil
+}
+
+func stringProperty(_ device: IOHIDDevice, _ key: CFString) -> String? {
+    IOHIDDeviceGetProperty(device, key) as? String
+}
+
+func productName(_ device: IOHIDDevice) -> String {
+    stringProperty(device, kIOHIDProductKey as CFString) ?? "unknown"
+}
+
+func deviceKey(_ device: IOHIDDevice) -> String {
+    let product = productName(device)
+    let location = intProperty(device, kIOHIDLocationIDKey as CFString) ?? 0
+    let address = stringProperty(device, "DeviceAddress" as CFString) ??
+        stringProperty(device, kIOHIDSerialNumberKey as CFString) ??
+        "no-address"
+    return "\(product):\(location):\(address)"
+}
+
+func eventSource() -> CGEventSource? {
+    guard let source = CGEventSource(stateID: .hidSystemState) else {
+        fputs("Failed to create CGEventSource\n", stderr)
+        return nil
+    }
+    return source
+}
+
+func logAction(_ deviceName: String, _ label: String) {
+    let timestamp = ISO8601DateFormatter().string(from: Date())
+    fputs("\(timestamp) \(deviceName) -> \(label)\n", stderr)
+    fflush(stderr)
+}
+
+func tapKey(_ keyCode: CGKeyCode, flags: CGEventFlags = [], deviceName: String = "VN11", label: String) {
+    guard let source = eventSource() else { return }
+
+    let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
+    let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
+
+    down?.flags = flags
+    up?.flags = []
+    down?.post(tap: .cghidEventTap)
+    usleep(60_000)
+    up?.post(tap: .cghidEventTap)
+
+    logAction(deviceName, label)
+}
+
+func tapControlQ() {
+    guard let source = eventSource() else { return }
+
+    let controlDown = CGEvent(keyboardEventSource: source, virtualKey: leftControlKeyCode, keyDown: true)
+    let qDown = CGEvent(keyboardEventSource: source, virtualKey: qKeyCode, keyDown: true)
+    let qUp = CGEvent(keyboardEventSource: source, virtualKey: qKeyCode, keyDown: false)
+    let controlUp = CGEvent(keyboardEventSource: source, virtualKey: leftControlKeyCode, keyDown: false)
+
+    controlDown?.flags = .maskControl
+    qDown?.flags = .maskControl
+    qUp?.flags = .maskControl
+    controlUp?.flags = []
+
+    controlDown?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    qDown?.post(tap: .cghidEventTap)
+    usleep(60_000)
+    qUp?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    controlUp?.post(tap: .cghidEventTap)
+
+    logAction("VN11", "control+q")
+}
+
+func tapReturn() {
+    tapKey(returnKeyCode, label: "return_or_enter")
+}
+
+func tapControlArrow(_ arrowKeyCode: CGKeyCode, label: String) {
+    DispatchQueue.global(qos: .userInitiated).async {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = [
+            "-e",
+            "tell application \"System Events\" to key code \(arrowKeyCode) using control down",
+        ]
+
+        do {
+            try task.run()
+            task.waitUntilExit()
+        } catch {
+            fputs("Failed to run desktop switch osascript: \(error)\n", stderr)
+            fflush(stderr)
+            return
+        }
+
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        fputs("\(timestamp) VN11 -> \(label)\n", stderr)
+        fflush(stderr)
+    }
+}
+
+func tapControlRightArrow() {
+    tapControlArrow(rightArrowKeyCode, label: "control+right_arrow")
+}
+
+func tapControlLeftArrow() {
+    tapControlArrow(leftArrowKeyCode, label: "control+left_arrow")
+}
+
+func tapCommandSpace() {
+    DispatchQueue.global(qos: .userInitiated).async {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = [
+            "-e",
+            "tell application \"System Events\" to key code \(spaceKeyCode) using command down",
+        ]
+
+        do {
+            try task.run()
+            task.waitUntilExit()
+        } catch {
+            fputs("Failed to run command+space osascript: \(error)\n", stderr)
+            fflush(stderr)
+            return
+        }
+
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        fputs("\(timestamp) VN11 -> command+space\n", stderr)
+        fflush(stderr)
+    }
+}
+
+func openNewTerminal() {
+    DispatchQueue.global(qos: .userInitiated).async {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = [
+            "-e",
+            "tell application \"Terminal\" to activate",
+            "-e",
+            "tell application \"Terminal\" to do script \"\"",
+        ]
+
+        do {
+            try task.run()
+            task.waitUntilExit()
+        } catch {
+            fputs("Failed to open Terminal: \(error)\n", stderr)
+            fflush(stderr)
+            return
+        }
+
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        fputs("\(timestamp) VN11 -> open_terminal\n", stderr)
+        fflush(stderr)
+    }
+}
+
+func openSlackChannel() {
+    DispatchQueue.global(qos: .userInitiated).async {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: openSlackChannelScript)
+
+        do {
+            try task.run()
+            task.waitUntilExit()
+        } catch {
+            fputs("Failed to run open_slack_channel.sh: \(error)\n", stderr)
+            fflush(stderr)
+            return
+        }
+
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        fputs("\(timestamp) VN11 -> open_slack_channel\n", stderr)
+        fflush(stderr)
+    }
+}
+
+func tapCommandW() {
+    guard let source = eventSource() else { return }
+
+    let commandDown = CGEvent(keyboardEventSource: source, virtualKey: leftCommandKeyCode, keyDown: true)
+    let wDown = CGEvent(keyboardEventSource: source, virtualKey: wKeyCode, keyDown: true)
+    let wUp = CGEvent(keyboardEventSource: source, virtualKey: wKeyCode, keyDown: false)
+    let commandUp = CGEvent(keyboardEventSource: source, virtualKey: leftCommandKeyCode, keyDown: false)
+
+    commandDown?.flags = .maskCommand
+    wDown?.flags = .maskCommand
+    wUp?.flags = .maskCommand
+
+    commandDown?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    wDown?.post(tap: .cghidEventTap)
+    usleep(60_000)
+    wUp?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    commandUp?.post(tap: .cghidEventTap)
+
+    let timestamp = ISO8601DateFormatter().string(from: Date())
+    fputs("\(timestamp) VN11 -> command+w\n", stderr)
+    fflush(stderr)
+}
+
+func focusCodex(deviceName: String = "VN11") {
+    DispatchQueue.global(qos: .userInitiated).async {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: focusCodexScript)
+
+        do {
+            try task.run()
+            task.waitUntilExit()
+        } catch {
+            fputs("Failed to run focus_codex.sh: \(error)\n", stderr)
+            fflush(stderr)
+            return
+        }
+
+        logAction(deviceName, "focus_codex")
+    }
+}
+
+func fireShutterFocus(state: BridgeState) {
+    let now = Date()
+    guard now.timeIntervalSince(state.lastShutterFire) >= shutterDebounceSeconds else {
+        return
+    }
+
+    state.lastShutterFire = now
+    focusCodex()
+}
+
+func openGemini(deviceName: String = "VN11") {
+    DispatchQueue.global(qos: .userInitiated).async {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: openGeminiScript)
+
+        do {
+            try task.run()
+            task.waitUntilExit()
+        } catch {
+            fputs("Failed to run open_gemini.sh: \(error)\n", stderr)
+            fflush(stderr)
+            return
+        }
+
+        logAction(deviceName, "open_gemini")
+    }
+}
+
+func fireGemini(state: BridgeState) {
+    let now = Date()
+    guard now.timeIntervalSince(state.lastGeminiFire) >= geminiDebounceSeconds else {
+        return
+    }
+
+    state.lastGeminiFire = now
+    openGemini()
+}
+
+func openClaude(deviceName: String = "VN11") {
+    DispatchQueue.global(qos: .userInitiated).async {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: openClaudeScript)
+
+        do {
+            try task.run()
+            task.waitUntilExit()
+        } catch {
+            fputs("Failed to run open_claude.sh: \(error)\n", stderr)
+            fflush(stderr)
+            return
+        }
+
+        logAction(deviceName, "open_claude")
+    }
+}
+
+func fireClaude(state: BridgeState) {
+    let now = Date()
+    guard now.timeIntervalSince(state.lastClaudeFire) >= geminiDebounceSeconds else {
+        return
+    }
+
+    state.lastClaudeFire = now
+    openClaude()
+}
+
+func looksLikeOkFrame(x: Int, y: Int, mode: UInt8) -> Bool {
+    guard mode == 0x04 else { return false }
+    return (x == 0x41f4 && y == 0x1f) || (x == 0xe514 && y == 0x26)
+}
+
+func looksLikeFunctionFrame(x: Int, y: Int, mode: UInt8) -> Bool {
+    guard mode == 0x04 else { return false }
+    return (x == 0xc948 && y == 0x4f) ||
+        (x == 0x2998 && y == 0x4b) ||
+        (x == 0xa554 && y == 0x2a)
+}
+
+func fireFunctionKey(state: BridgeState) {
+    let now = Date()
+    guard now.timeIntervalSince(state.lastFunctionFire) >= functionDebounceSeconds else {
+        return
+    }
+
+    state.lastFunctionFire = now
+    DispatchQueue.global(qos: .userInitiated).async {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: openYoutubeFunctionScript)
+
+        do {
+            try task.run()
+            task.waitUntilExit()
+        } catch {
+            fputs("Failed to run open_youtube_function.sh: \(error)\n", stderr)
+            fflush(stderr)
+            return
+        }
+
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        fputs("\(timestamp) VN11 -> open_youtube_function\n", stderr)
+        fflush(stderr)
+    }
+}
+
+func fireAction(_ action: () -> Void, state: BridgeState) {
+    let now = Date()
+    guard now.timeIntervalSince(state.lastFire) >= debounceSeconds else {
+        return
+    }
+
+    state.lastFire = now
+    action()
+}
+
+func handleUpGesture(state: BridgeState) {
+    if state.hasPendingUpClick {
+        state.hasPendingUpClick = false
+        state.pendingUpClickToken += 1
+        tapCommandSpace()
+        return
+    }
+
+    state.hasPendingUpClick = true
+    state.pendingUpClickToken += 1
+    let token = state.pendingUpClickToken
+
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + upDoubleClickSeconds) {
+        guard state.hasPendingUpClick && state.pendingUpClickToken == token else {
+            return
+        }
+
+        state.hasPendingUpClick = false
+        tapControlRightArrow()
+    }
+}
+
+func handleDownGesture(state: BridgeState) {
+    if state.hasPendingDownClick {
+        state.hasPendingDownClick = false
+        state.pendingDownClickToken += 1
+        openNewTerminal()
+        return
+    }
+
+    state.hasPendingDownClick = true
+    state.pendingDownClickToken += 1
+    let token = state.pendingDownClickToken
+
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + downDoubleClickSeconds) {
+        guard state.hasPendingDownClick && state.pendingDownClickToken == token else {
+            return
+        }
+
+        state.hasPendingDownClick = false
+        tapControlLeftArrow()
+    }
+}
+
+func handleRightGesture(state: BridgeState) {
+    if state.hasPendingRightClick {
+        state.hasPendingRightClick = false
+        state.pendingRightClickToken += 1
+        openSlackChannel()
+        return
+    }
+
+    state.hasPendingRightClick = true
+    state.pendingRightClickToken += 1
+    let token = state.pendingRightClickToken
+
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + rightDoubleClickSeconds) {
+        guard state.hasPendingRightClick && state.pendingRightClickToken == token else {
+            return
+        }
+
+        state.hasPendingRightClick = false
+        tapReturn()
+    }
+}
+
+func classifyAndFireGesture(state: BridgeState) {
+    if state.sawZoomGesture {
+        let zoomDelta = state.zoomLastMetric - state.zoomStartMetric
+        fputs("VN11 zoom gesture delta=\(zoomDelta) start=\(state.zoomStartMetric) end=\(state.zoomLastMetric)\n", stderr)
+        fflush(stderr)
+
+        if zoomDelta < -3 {
+            fireGemini(state: state)
+        } else if zoomDelta > 3 {
+            fireClaude(state: state)
+        }
+
+        return
+    }
+
+    let dx = state.lastX - state.startX
+    let dy = state.lastY - state.startY
+    let absDx = abs(dx)
+    let absDy = abs(dy)
+    fputs("VN11 gesture dx=\(dx) dy=\(dy) start=(\(state.startX),\(state.startY)) end=(\(state.lastX),\(state.lastY))\n", stderr)
+    fflush(stderr)
+
+    if absDy > 15 && absDy > absDx * 2 {
+        if dy > 0 {
+            handleUpGesture(state: state)
+        } else {
+            handleDownGesture(state: state)
+        }
+        return
+    }
+
+    if absDy > 15 {
+        if dy > 0 {
+            handleUpGesture(state: state)
+        } else {
+            handleDownGesture(state: state)
+        }
+        return
+    }
+
+    if absDx > 1_000 && absDx > absDy * 2 {
+        if dx > 0 {
+            fireAction(tapCommandW, state: state)
+        } else {
+            handleRightGesture(state: state)
+        }
+        return
+    }
+
+    if absDx < 600 && absDy < 20 {
+        fireAction(tapControlQ, state: state)
+    }
+}
+
+let callback: IOHIDReportCallback = { context, _, _, _, reportID, report, reportLength in
+    if logRawReports && reportLength > 0 {
+        let bytes = UnsafeBufferPointer(start: report, count: reportLength)
+            .map { String(format: "%02x", $0) }
+            .joined(separator: " ")
+        fputs("raw reportID=\(reportID) bytes=\(bytes)\n", stderr)
+        fflush(stderr)
+    }
+
+    let deviceContext = Unmanaged<DeviceContext>.fromOpaque(context!).takeUnretainedValue()
+    let state = deviceContext.state
+
+    if (reportID == 2 || (reportLength > 0 && report[0] == 0x02)), reportLength >= 3 {
+        let shutterCode = report[0] == 0x02 ? report[1] : report[0]
+        if shutterCode == 0xe9 || shutterCode == 0xea {
+            fireShutterFocus(state: state)
+        }
+        return
+    }
+
+    guard (reportID == 1 || reportID == 3 || (reportLength > 0 && report[0] == 0x01)), reportLength >= 10 else {
+        return
+    }
+
+    let pressed = report[1] == 0x03
+    let x = Int(report[2]) | (Int(report[3]) << 8)
+    let y = Int(report[4])
+    let mode = report[5]
+    let zoomMetric = Int(report[2])
+
+    if looksLikeFunctionFrame(x: x, y: y, mode: mode) {
+        if pressed {
+            fireFunctionKey(state: state)
+        }
+        return
+    }
+
+    if pressed {
+        if !state.gestureActive && looksLikeOkFrame(x: x, y: y, mode: mode) {
+            state.begin(x: x, y: y, mode: mode, zoomMetric: zoomMetric)
+            state.okKeyDown = true
+            return
+        }
+
+        if !state.gestureActive {
+            state.begin(x: x, y: y, mode: mode, zoomMetric: zoomMetric)
+        } else {
+            state.update(x: x, y: y, mode: mode, zoomMetric: zoomMetric)
+        }
+        return
+    }
+
+    if state.okKeyDown {
+        state.okKeyDown = false
+        tapControlQ()
+        state.resetGesture()
+        return
+    }
+
+    if state.gestureActive {
+        state.update(x: x, y: y, mode: mode, zoomMetric: zoomMetric)
+        classifyAndFireGesture(state: state)
+        state.resetGesture()
+    }
+}
+
+func registerDevice(_ device: IOHIDDevice) {
+    let product = productName(device)
+    guard product == "VN11" else {
+        fputs("Ignoring \(product); VN11 bridge no longer manages this device.\n", stderr)
+        fflush(stderr)
+        return
+    }
+
+    let key = deviceKey(device)
+    guard !registeredDeviceKeys.contains(key) else {
+        return
+    }
+
+    let maxInputReportSize = max(intProperty(device, kIOHIDMaxInputReportSizeKey as CFString) ?? 64, 64)
+    let buffer = ReportBuffer(length: maxInputReportSize)
+    let deviceContext = DeviceContext(product: product)
+    buffers.append(buffer)
+    contexts.append(deviceContext)
+    registeredDeviceKeys.insert(key)
+    let contextPointer = Unmanaged.passUnretained(deviceContext).toOpaque()
+
+    IOHIDDeviceRegisterInputReportCallback(
+        device,
+        buffer.pointer,
+        buffer.length,
+        callback,
+        contextPointer
+    )
+    IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+    fputs("Listening to \(product), maxInputReportSize=\(maxInputReportSize)\n", stderr)
+    fflush(stderr)
+}
+
+let matchingCallback: IOHIDDeviceCallback = { _, _, _, device in
+    registerDevice(device)
+}
+
+let removalCallback: IOHIDDeviceCallback = { _, _, _, device in
+    let key = deviceKey(device)
+    let product = productName(device)
+    registeredDeviceKeys.remove(key)
+    fputs("VN11 device removed/disconnected: \(product). Waiting for reconnect.\n", stderr)
+    fflush(stderr)
+}
+
+let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+let matching: [String: Any] = [
+    kIOHIDVendorIDKey: 1452,
+    kIOHIDProductIDKey: 544,
+]
+
+IOHIDManagerSetDeviceMatching(manager, matching as CFDictionary)
+IOHIDManagerRegisterDeviceMatchingCallback(manager, matchingCallback, nil)
+IOHIDManagerRegisterDeviceRemovalCallback(manager, removalCallback, nil)
+IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+
+let seizeOpenResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
+let hidModeDescription: String
+if seizeOpenResult == kIOReturnSuccess {
+    hidModeDescription = "HID seize mode"
+} else {
+    fputs("Failed to open IOHIDManager with seize: 0x\(String(seizeOpenResult, radix: 16)); falling back to shared HID mode.\n", stderr)
+    fflush(stderr)
+
+    let sharedOpenResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+    guard sharedOpenResult == kIOReturnSuccess else {
+        fputs("Failed to open IOHIDManager in shared mode: 0x\(String(sharedOpenResult, radix: 16))\n", stderr)
+        exit(1)
+    }
+
+    hidModeDescription = "shared HID fallback mode"
+}
+
+if let deviceSet = IOHIDManagerCopyDevices(manager) {
+    let deviceCount = CFSetGetCount(deviceSet)
+    if deviceCount > 0 {
+        var rawDevices = Array<UnsafeRawPointer?>(repeating: nil, count: deviceCount)
+        CFSetGetValues(deviceSet, &rawDevices)
+
+        for rawDevice in rawDevices {
+            guard let rawDevice else { continue }
+            let device = unsafeBitCast(rawDevice, to: IOHIDDevice.self)
+            registerDevice(device)
+        }
+    } else {
+        fputs("VN11 matched set is empty. Bridge will keep running and wait for reconnect.\n", stderr)
+        fflush(stderr)
+    }
+} else {
+    fputs("VN11 not found through IOHIDManager. Bridge will keep running and wait for reconnect.\n", stderr)
+    fflush(stderr)
+}
+
+fputs("VN11 bridge is running in \(hidModeDescription). OK -> control+q, Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function -> YouTube. D02 is not managed by this bridge.\n", stderr)
+let keepAliveTimer = CFRunLoopTimerCreate(
+    kCFAllocatorDefault,
+    CFAbsoluteTimeGetCurrent() + 60,
+    60,
+    0,
+    0,
+    { _, _ in },
+    nil
+)
+CFRunLoopAddTimer(CFRunLoopGetCurrent(), keepAliveTimer, CFRunLoopMode.defaultMode)
+
+while true {
+    CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 3600, false)
+}

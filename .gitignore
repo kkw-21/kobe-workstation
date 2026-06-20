@@ -1,0 +1,7 @@
+vn11_bridge
+VN11BridgeMenu
+*.log
+*.pid
+.DS_Store
+.build/
+DerivedData/
