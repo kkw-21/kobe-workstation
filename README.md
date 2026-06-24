@@ -25,7 +25,7 @@ lives in `vn11_bridge.swift`.
 ## Files
 
 - `vn11_bridge.swift`: HID bridge and button mapping logic
-- `VN11BridgeMenu.swift`: menu-bar indicator, battery display, and refresh/reconnect UI
+- `VN11BridgeMenu.swift`: menu-bar indicator and refresh/reconnect UI
 - `start_vn11_bridge.sh`: start the bridge in a detached `screen` session
 - `run_vn11_bridge_forever.sh`: keep the bridge alive
 - `reconnect_vn11.sh`: restart the bridge and open Bluetooth Settings if VN11 is offline
@@ -87,22 +87,6 @@ and keyboard services:
 
 Do not keep old Karabiner `VN11 shutter -> focus Codex` rules enabled. They can
 fight the bridge and make shutter/volume behavior look wrong.
-
-## Battery Display
-
-The menu app tries to read VN11 battery percentage from macOS HID/IORegistry
-properties such as `BatteryPercent` and `BatteryLevel`.
-
-As of the current VN11 hardware/firmware observed here, macOS exposes the
-device as BLE HID but does not expose a battery percentage. In that case the
-menu shows:
-
-```text
-VN11 On Batt ?
-```
-
-If a future firmware/device revision exposes battery, the same menu will
-automatically show `VN11 On 87%` or `VN11 Low 18%`.
 
 ## Recovery Playbook
 

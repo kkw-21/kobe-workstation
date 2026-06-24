@@ -1,12 +1,10 @@
 import AppKit
 import Foundation
-import IOKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let defaultWorkdir = "/Users/kobe/Documents/Kobe Life/vn11-bridge"
     private var statusMenuItem: NSMenuItem!
-    private var batteryMenuItem: NSMenuItem!
     private var statusMenu: NSMenu!
     private var isHealthy = false
 
@@ -25,7 +23,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private struct BridgeStatus {
         let bridgeRunning: Bool
         let vn11Connected: Bool
-        let batteryPercent: Int?
 
         var healthy: Bool {
             bridgeRunning && vn11Connected
@@ -41,9 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         statusMenu = menu
         statusMenuItem = NSMenuItem(title: "Status: checking...", action: nil, keyEquivalent: "")
-        batteryMenuItem = NSMenuItem(title: "Battery: checking...", action: nil, keyEquivalent: "")
         menu.addItem(statusMenuItem)
-        menu.addItem(batteryMenuItem)
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Refresh / Reconnect", action: #selector(refreshBridge), keyEquivalent: "r"))
         menu.addItem(NSMenuItem(title: "Open Bluetooth Settings", action: #selector(openBluetoothSettings), keyEquivalent: "b"))
@@ -102,8 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func currentStatus() -> BridgeStatus {
         BridgeStatus(
             bridgeRunning: isBridgeProcessRunning(),
-            vn11Connected: isDeviceConnected("VN11"),
-            batteryPercent: vn11BatteryPercent()
+            vn11Connected: isDeviceConnected("VN11")
         )
     }
 
@@ -117,178 +111,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return "Status: Off (\(bridgeText), \(vn11Text))"
     }
 
-    private func batteryText(for status: BridgeStatus) -> String {
-        guard status.vn11Connected else {
-            return "Battery: unavailable (VN11 offline)"
-        }
-
-        guard let batteryPercent = status.batteryPercent else {
-            return "Battery: unavailable (VN11 does not expose it)"
-        }
-
-        return "Battery: \(batteryPercent)%"
-    }
-
     private func updateStatus() {
         let status = currentStatus()
         isHealthy = status.healthy
-        statusItem.button?.attributedTitle = indicatorTitle(for: status)
-        statusItem.button?.toolTip = tooltipText(for: status)
+        statusItem.button?.attributedTitle = indicatorTitle(isHealthy: status.healthy)
+        statusItem.button?.toolTip = status.healthy ? "VN11 On - right-click for menu" : "VN11 Off - click to refresh, right-click for menu"
         statusMenuItem.title = statusText(for: status)
-        batteryMenuItem.title = batteryText(for: status)
     }
 
-    private func indicatorTitle(for status: BridgeStatus) -> NSAttributedString {
+    private func indicatorTitle(isHealthy: Bool) -> NSAttributedString {
         let title = NSMutableAttributedString()
-        let color = indicatorColor(for: status)
         title.append(NSAttributedString(
             string: "● ",
             attributes: [
-                .foregroundColor: color,
+                .foregroundColor: isHealthy ? NSColor.systemGreen : NSColor.systemRed,
                 .font: NSFont.boldSystemFont(ofSize: 13),
             ]
         ))
         title.append(NSAttributedString(
-            string: indicatorText(for: status),
+            string: isHealthy ? "VN11 On" : "VN11 Off",
             attributes: [
                 .foregroundColor: NSColor.labelColor,
                 .font: NSFont.systemFont(ofSize: 13),
             ]
         ))
         return title
-    }
-
-    private func indicatorColor(for status: BridgeStatus) -> NSColor {
-        guard status.healthy else {
-            return NSColor.systemRed
-        }
-
-        if let batteryPercent = status.batteryPercent, batteryPercent <= 20 {
-            return NSColor.systemOrange
-        }
-
-        return NSColor.systemGreen
-    }
-
-    private func indicatorText(for status: BridgeStatus) -> String {
-        guard status.healthy else {
-            return "VN11 Off"
-        }
-
-        if let batteryPercent = status.batteryPercent {
-            if batteryPercent <= 20 {
-                return "VN11 Low \(batteryPercent)%"
-            }
-
-            return "VN11 On \(batteryPercent)%"
-        }
-
-        return "VN11 On Batt ?"
-    }
-
-    private func tooltipText(for status: BridgeStatus) -> String {
-        if !status.healthy {
-            return "VN11 Off - click to refresh, right-click for menu"
-        }
-
-        if let batteryPercent = status.batteryPercent {
-            return "VN11 On - battery \(batteryPercent)% - right-click for menu"
-        }
-
-        return "VN11 On - battery unavailable - right-click for menu"
-    }
-
-    private func vn11BatteryPercent() -> Int? {
-        batteryPercentFromHIDDevice() ?? batteryPercentFromHIDEventService()
-    }
-
-    private func batteryPercentFromHIDDevice() -> Int? {
-        batteryPercentFromIOService(className: "IOHIDDevice")
-    }
-
-    private func batteryPercentFromHIDEventService() -> Int? {
-        batteryPercentFromIOService(className: "AppleUserHIDEventService")
-    }
-
-    private func batteryPercentFromIOService(className: String) -> Int? {
-        guard let matching = IOServiceMatching(className) else {
-            return nil
-        }
-
-        var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
-            return nil
-        }
-        defer { IOObjectRelease(iterator) }
-
-        while true {
-            let service = IOIteratorNext(iterator)
-            if service == 0 {
-                break
-            }
-            defer { IOObjectRelease(service) }
-
-            guard isVN11(service) else {
-                continue
-            }
-
-            if let batteryPercent = firstIntProperty(
-                service,
-                keys: [
-                    "BatteryPercent",
-                    "BatteryPercentage",
-                    "BatteryLevel",
-                    "Battery",
-                    "DeviceBatteryPercent",
-                    "kBatteryPercent",
-                ]
-            ) {
-                return min(max(batteryPercent, 0), 100)
-            }
-        }
-
-        return nil
-    }
-
-    private func isVN11(_ service: io_registry_entry_t) -> Bool {
-        let product = stringProperty(service, key: "Product")
-        let vendorID = intProperty(service, key: "VendorID")
-        let productID = intProperty(service, key: "ProductID")
-        return product == "VN11" || (vendorID == 1452 && productID == 544)
-    }
-
-    private func firstIntProperty(_ service: io_registry_entry_t, keys: [String]) -> Int? {
-        for key in keys {
-            if let value = intProperty(service, key: key) {
-                return value
-            }
-        }
-
-        return nil
-    }
-
-    private func intProperty(_ service: io_registry_entry_t, key: String) -> Int? {
-        guard let value = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else {
-            return nil
-        }
-
-        if let number = value as? NSNumber {
-            return number.intValue
-        }
-
-        if let string = value as? String {
-            return Int(string.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-
-        return nil
-    }
-
-    private func stringProperty(_ service: io_registry_entry_t, key: String) -> String? {
-        guard let value = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else {
-            return nil
-        }
-
-        return value as? String
     }
 
     @objc private func statusButtonClicked() {
