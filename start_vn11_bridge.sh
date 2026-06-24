@@ -2,7 +2,7 @@
 set -u
 
 script_dir="${0:A:h}"
-quoted_script_dir="$(/usr/bin/printf '%q' "$script_dir")"
+quoted_script_dir="${(q)script_dir}"
 cd "$script_dir" || exit 1
 
 for pid in $(/bin/ps -axo pid=,ppid=,args= | /usr/bin/awk -v script="$script_dir/run_vn11_bridge_forever.sh" '$2 == 1 && index($0, script) { print $1 }'); do
