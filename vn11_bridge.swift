@@ -176,8 +176,20 @@ func tapKey(_ keyCode: CGKeyCode, flags: CGEventFlags = [], deviceName: String =
     logAction(deviceName, label)
 }
 
+func setRightControl(isDown: Bool) {
+    guard let source = eventSource() else { return }
+
+    let event = CGEvent(keyboardEventSource: source, virtualKey: rightControlKeyCode, keyDown: isDown)
+    event?.flags = isDown ? .maskControl : []
+    event?.post(tap: .cghidEventTap)
+
+    logAction("VN11", isDown ? "right_control_down" : "right_control_up")
+}
+
 func tapRightControl() {
-    tapKey(rightControlKeyCode, label: "right_control")
+    setRightControl(isDown: true)
+    usleep(80_000)
+    setRightControl(isDown: false)
 }
 
 func tapReturn() {
@@ -604,6 +616,7 @@ let callback: IOHIDReportCallback = { context, _, _, _, reportID, report, report
         if !state.gestureActive && looksLikeOkFrame(x: x, y: y, mode: mode) {
             state.begin(x: x, y: y, mode: mode, zoomMetric: zoomMetric)
             state.okKeyDown = true
+            setRightControl(isDown: true)
             return
         }
 
@@ -617,7 +630,7 @@ let callback: IOHIDReportCallback = { context, _, _, _, reportID, report, report
 
     if state.okKeyDown {
         state.okKeyDown = false
-        tapRightControl()
+        setRightControl(isDown: false)
         state.resetGesture()
         return
     }
