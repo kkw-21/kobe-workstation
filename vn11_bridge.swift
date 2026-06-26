@@ -94,9 +94,10 @@ final class DeviceContext {
 var buffers: [ReportBuffer] = []
 var contexts: [DeviceContext] = []
 var registeredDeviceKeys = Set<String>()
-let rightControlKeyCode: CGKeyCode = 62
+let leftControlKeyCode: CGKeyCode = 59
 let returnKeyCode: CGKeyCode = 36
 let leftCommandKeyCode: CGKeyCode = 55
+let qKeyCode: CGKeyCode = 12
 let wKeyCode: CGKeyCode = 13
 let spaceKeyCode: CGKeyCode = 49
 let leftArrowKeyCode: CGKeyCode = 123
@@ -176,20 +177,28 @@ func tapKey(_ keyCode: CGKeyCode, flags: CGEventFlags = [], deviceName: String =
     logAction(deviceName, label)
 }
 
-func setRightControl(isDown: Bool) {
+func tapControlQ() {
     guard let source = eventSource() else { return }
 
-    let event = CGEvent(keyboardEventSource: source, virtualKey: rightControlKeyCode, keyDown: isDown)
-    event?.flags = isDown ? .maskControl : []
-    event?.post(tap: .cghidEventTap)
+    let controlDown = CGEvent(keyboardEventSource: source, virtualKey: leftControlKeyCode, keyDown: true)
+    let qDown = CGEvent(keyboardEventSource: source, virtualKey: qKeyCode, keyDown: true)
+    let qUp = CGEvent(keyboardEventSource: source, virtualKey: qKeyCode, keyDown: false)
+    let controlUp = CGEvent(keyboardEventSource: source, virtualKey: leftControlKeyCode, keyDown: false)
 
-    logAction("VN11", isDown ? "right_control_down" : "right_control_up")
-}
+    controlDown?.flags = .maskControl
+    qDown?.flags = .maskControl
+    qUp?.flags = .maskControl
+    controlUp?.flags = []
 
-func tapRightControl() {
-    setRightControl(isDown: true)
-    usleep(80_000)
-    setRightControl(isDown: false)
+    controlDown?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    qDown?.post(tap: .cghidEventTap)
+    usleep(60_000)
+    qUp?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    controlUp?.post(tap: .cghidEventTap)
+
+    logAction("VN11", "control+q")
 }
 
 func tapReturn() {
@@ -571,7 +580,7 @@ func classifyAndFireGesture(state: BridgeState) {
     }
 
     if absDx < 600 && absDy < 20 {
-        fireAction(tapRightControl, state: state)
+        fireAction(tapControlQ, state: state)
     }
 }
 
@@ -616,7 +625,6 @@ let callback: IOHIDReportCallback = { context, _, _, _, reportID, report, report
         if !state.gestureActive && looksLikeOkFrame(x: x, y: y, mode: mode) {
             state.begin(x: x, y: y, mode: mode, zoomMetric: zoomMetric)
             state.okKeyDown = true
-            setRightControl(isDown: true)
             return
         }
 
@@ -630,7 +638,7 @@ let callback: IOHIDReportCallback = { context, _, _, _, reportID, report, report
 
     if state.okKeyDown {
         state.okKeyDown = false
-        setRightControl(isDown: false)
+        tapControlQ()
         state.resetGesture()
         return
     }
@@ -735,7 +743,7 @@ if let deviceSet = IOHIDManagerCopyDevices(manager) {
     fflush(stderr)
 }
 
-fputs("VN11 bridge is running in \(hidModeDescription). OK -> right_control, Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function -> YouTube. D02 is not managed by this bridge.\n", stderr)
+fputs("VN11 bridge is running in \(hidModeDescription). OK -> control+q, Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function -> YouTube. D02 is not managed by this bridge.\n", stderr)
 let keepAliveTimer = CFRunLoopTimerCreate(
     kCFAllocatorDefault,
     CFAbsoluteTimeGetCurrent() + 60,

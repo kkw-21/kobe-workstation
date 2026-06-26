@@ -9,7 +9,7 @@ lives in `vn11_bridge.swift`.
 
 ## Current Mapping
 
-- OK: `Right Control`
+- OK: `Control + Q`
 - Right: `Enter`
 - Right double-click: open Slack workspace 2 and channel `C0AK5UE4YCD`
 - Left: `Command + W`
