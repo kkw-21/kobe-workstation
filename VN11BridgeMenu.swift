@@ -80,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func isBridgeProcessRunning() -> Bool {
-        let output = shell("screen -ls | grep -q '[.]vn11_bridge' && pgrep -x vn11_bridge >/dev/null && echo running || echo stopped")
+        let output = shell("pgrep -x vn11_bridge >/dev/null && echo running || echo stopped")
         return output.contains("running")
     }
 
@@ -196,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             screen -S vn11_bridge -X quit 2>/dev/null || true
             pkill -x vn11_bridge 2>/dev/null || true
             pkill -f '\(self.workdir)/run_vn11_bridge_forever.sh' 2>/dev/null || true
+            rm -rf /tmp/vn11_bridge_forever.lock 2>/dev/null || true
             """)
             DispatchQueue.main.async {
                 self.updateStatus()

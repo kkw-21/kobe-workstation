@@ -26,8 +26,8 @@ lives in `vn11_bridge.swift`.
 
 - `vn11_bridge.swift`: HID bridge and button mapping logic
 - `VN11BridgeMenu.swift`: menu-bar indicator and refresh/reconnect UI
-- `start_vn11_bridge.sh`: start the bridge in a detached `screen` session
-- `run_vn11_bridge_forever.sh`: keep the bridge alive
+- `start_vn11_bridge.sh`: start the bridge supervisor in the background
+- `run_vn11_bridge_forever.sh`: keep the bridge alive and restart it if it exits
 - `reconnect_vn11.sh`: restart the bridge and open Bluetooth Settings if VN11 is offline
 - `focus_codex.sh`, `open_*.sh`: per-button actions
 - `build_and_install.sh`: compile bridge/menu and install the menu app

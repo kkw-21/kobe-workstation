@@ -20,8 +20,7 @@ log "requested"
 screen -S vn11_bridge -X quit 2>/dev/null || true
 pkill -x vn11_bridge 2>/dev/null || true
 pkill -f "$workdir/run_vn11_bridge_forever.sh" 2>/dev/null || true
-rm -f /tmp/vn11_bridge_forever.lock/pid 2>/dev/null || true
-rmdir /tmp/vn11_bridge_forever.lock 2>/dev/null || true
+rm -rf /tmp/vn11_bridge_forever.lock 2>/dev/null || true
 
 sleep 1
 ./start_vn11_bridge.sh >> vn11_bridge.log 2>&1 || true
