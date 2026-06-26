@@ -33,22 +33,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.toolTip = "VN11 Bridge"
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusButtonClicked)
-        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        statusItem.button?.sendAction(on: [.leftMouseUp])
 
         let menu = NSMenu()
         statusMenu = menu
         statusMenuItem = NSMenuItem(title: "Status: checking...", action: nil, keyEquivalent: "")
         menu.addItem(statusMenuItem)
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "Refresh / Reconnect", action: #selector(refreshBridge), keyEquivalent: "r"))
-        menu.addItem(NSMenuItem(title: "Open Bluetooth Settings", action: #selector(openBluetoothSettings), keyEquivalent: "b"))
-        menu.addItem(NSMenuItem(title: "Start", action: #selector(startBridge), keyEquivalent: "s"))
-        menu.addItem(NSMenuItem(title: "Stop", action: #selector(stopBridge), keyEquivalent: "x"))
+        menu.addItem(NSMenuItem(title: "Refresh / Reconnect", action: #selector(refreshBridge), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Open Bluetooth Settings", action: #selector(openBluetoothSettings), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Start", action: #selector(startBridge), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Stop", action: #selector(stopBridge), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "Open Log", action: #selector(openLog), keyEquivalent: "l"))
-        menu.addItem(NSMenuItem(title: "Open Folder", action: #selector(openFolder), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: "Open Log", action: #selector(openLog), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Open Folder", action: #selector(openFolder), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "Quit Menu App", action: #selector(quit), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "Quit Menu App", action: #selector(quit), keyEquivalent: ""))
 
         for item in menu.items {
             item.target = self
@@ -115,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let status = currentStatus()
         isHealthy = status.healthy
         statusItem.button?.attributedTitle = indicatorTitle(isHealthy: status.healthy)
-        statusItem.button?.toolTip = status.healthy ? "VN11 On - right-click for menu" : "VN11 Off - click to refresh, right-click for menu"
+        statusItem.button?.toolTip = status.healthy ? "VN11 On - click for menu" : "VN11 Off - click to refresh"
         statusMenuItem.title = statusText(for: status)
     }
 
@@ -141,22 +141,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func statusButtonClicked() {
         updateStatus()
 
-        if shouldOpenMenuForCurrentClick() {
+        if isHealthy {
             openStatusMenu()
             return
         }
 
-        if !isHealthy {
-            refreshBridge()
-        }
-    }
-
-    private func shouldOpenMenuForCurrentClick() -> Bool {
-        guard let event = NSApp.currentEvent else {
-            return false
-        }
-
-        return event.type == .rightMouseUp || event.modifierFlags.contains(.option)
+        refreshBridge()
     }
 
     private func openStatusMenu() {

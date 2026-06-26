@@ -30,11 +30,17 @@ app_dir="$HOME/Applications/VN11 Bridge Menu.app"
   <string>VN11 Bridge Menu</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
   <key>LSUIElement</key>
   <true/>
 </dict>
 </plist>
 PLIST
+
+/usr/bin/codesign --force --deep --sign - "$app_dir"
 
 echo "Built vn11_bridge and installed $app_dir"
 echo "Workdir saved to $config_dir/workdir"
