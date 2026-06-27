@@ -36,13 +36,17 @@ bridge_seized() {
         /bin/kill -0 "$pid" 2>/dev/null
 }
 
-if /usr/bin/pgrep -x vn11_bridge >/dev/null && bridge_seized; then
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) vn11_bridge already running and seized"
+runtime_running() {
+    /usr/bin/pgrep -x VN11BridgeRuntime >/dev/null || /usr/bin/pgrep -x vn11_bridge >/dev/null
+}
+
+if runtime_running && bridge_seized; then
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) VN11BridgeRuntime already running and seized"
     exit 0
 fi
 
-if /usr/bin/pgrep -x vn11_bridge >/dev/null; then
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) vn11_bridge running but not seized; restarting"
+if runtime_running; then
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) VN11BridgeRuntime running but not seized; restarting"
 fi
 
 if [[ -r "$launch_agent_plist" ]]; then
@@ -51,11 +55,11 @@ if [[ -r "$launch_agent_plist" ]]; then
     /bin/launchctl bootstrap "$domain" "$launch_agent_plist" 2>/dev/null || true
     /bin/launchctl enable "$domain/$label" 2>/dev/null || true
     /bin/launchctl kickstart -k "$domain/$label"
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) started vn11_bridge through launchd"
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) started VN11BridgeRuntime through launchd"
     exit 0
 fi
 
 "$script_dir/stop_vn11_bridge.sh" --manual-only
 
 /usr/bin/nohup "$script_dir/run_vn11_bridge_forever.sh" >/dev/null 2>&1 &!
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) started vn11_bridge supervisor"
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) started VN11BridgeRuntime supervisor"

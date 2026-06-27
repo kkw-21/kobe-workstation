@@ -1,4 +1,5 @@
 import ApplicationServices
+import AppKit
 import CoreFoundation
 import Darwin
 import Dispatch
@@ -98,7 +99,7 @@ let leftControlKeyCode: CGKeyCode = 59
 let returnKeyCode: CGKeyCode = 36
 let leftCommandKeyCode: CGKeyCode = 55
 let qKeyCode: CGKeyCode = 12
-let wKeyCode: CGKeyCode = 13
+let tabKeyCode: CGKeyCode = 48
 let spaceKeyCode: CGKeyCode = 49
 let leftArrowKeyCode: CGKeyCode = 123
 let rightArrowKeyCode: CGKeyCode = 124
@@ -117,6 +118,213 @@ let openGeminiScript = "\(bridgeDirectory)/open_gemini.sh"
 let openClaudeScript = "\(bridgeDirectory)/open_claude.sh"
 let openYoutubeFunctionScript = "\(bridgeDirectory)/open_youtube_function.sh"
 let openSlackChannelScript = "\(bridgeDirectory)/open_slack_channel.sh"
+
+struct FocusSnapshot {
+    let pid: pid_t
+    let appName: String
+    let window: AXUIElement
+    let signature: String
+    let mousePosition: CGPoint
+
+    static func capture() -> FocusSnapshot? {
+        guard AXIsProcessTrusted() else {
+            return nil
+        }
+
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedAppValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide, "AXFocusedApplication" as CFString, &focusedAppValue) == .success,
+              let focusedAppValue else {
+            return nil
+        }
+
+        let appElement = focusedAppValue as! AXUIElement
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(appElement, &pid) == .success, pid != getpid() else {
+            return nil
+        }
+
+        var focusedWindowValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, "AXFocusedWindow" as CFString, &focusedWindowValue) == .success,
+              let focusedWindowValue else {
+            return nil
+        }
+
+        let windowElement = focusedWindowValue as! AXUIElement
+        let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "pid:\(pid)"
+        let title = axString(windowElement, attribute: "AXTitle")
+        let role = axString(windowElement, attribute: "AXRole")
+        let subrole = axString(windowElement, attribute: "AXSubrole")
+        let position = axPoint(windowElement, attribute: "AXPosition")
+        let size = axSize(windowElement, attribute: "AXSize")
+        let signature = [
+            "\(pid)",
+            appName,
+            role,
+            subrole,
+            title,
+            "\(Int(position.x)),\(Int(position.y))",
+            "\(Int(size.width))x\(Int(size.height))",
+        ].joined(separator: "|")
+
+        return FocusSnapshot(
+            pid: pid,
+            appName: appName,
+            window: windowElement,
+            signature: signature,
+            mousePosition: CGEvent(source: nil)?.location ?? .zero
+        )
+    }
+
+    func activate() -> Bool {
+        let appActivated = NSRunningApplication(processIdentifier: pid)?
+            .activate(options: []) ?? false
+        usleep(80_000)
+
+        let appElement = AXUIElementCreateApplication(pid)
+        let focusResult = AXUIElementSetAttributeValue(appElement, "AXFocusedWindow" as CFString, window)
+        let raiseResult = AXUIElementPerformAction(window, "AXRaise" as CFString)
+        CGWarpMouseCursorPosition(mousePosition)
+
+        return appActivated || focusResult == .success || raiseResult == .success
+    }
+}
+
+func axString(_ element: AXUIElement, attribute: String) -> String {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+          let value else {
+        return ""
+    }
+    return value as? String ?? ""
+}
+
+func axPoint(_ element: AXUIElement, attribute: String) -> CGPoint {
+    var value: CFTypeRef?
+    var point = CGPoint.zero
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+          let value,
+          CFGetTypeID(value) == AXValueGetTypeID() else {
+        return .zero
+    }
+
+    let axValue = value as! AXValue
+    guard AXValueGetValue(axValue, .cgPoint, &point) else {
+        return .zero
+    }
+    return point
+}
+
+func axSize(_ element: AXUIElement, attribute: String) -> CGSize {
+    var value: CFTypeRef?
+    var size = CGSize.zero
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+          let value,
+          CFGetTypeID(value) == AXValueGetTypeID() else {
+        return .zero
+    }
+
+    let axValue = value as! AXValue
+    guard AXValueGetValue(axValue, .cgSize, &size) else {
+        return .zero
+    }
+    return size
+}
+
+final class FocusHistory {
+    private let queue = DispatchQueue(label: "com.kobe.vn11.focus-history")
+    private var timer: DispatchSourceTimer?
+    private var current: FocusSnapshot?
+    private var history: [FocusSnapshot] = []
+    private var suppressSamplingUntil = Date.distantPast
+    private var lastTrustWarning = Date.distantPast
+
+    func start() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 0.5, repeating: 0.6)
+        timer.setEventHandler { [weak self] in
+            self?.sample()
+        }
+        timer.resume()
+        self.timer = timer
+    }
+
+    func jumpBack() {
+        queue.async {
+            self.sample()
+
+            guard AXIsProcessTrusted() else {
+                self.logTrustWarning()
+                tapCommandTab()
+                return
+            }
+
+            guard let current = self.current else {
+                tapCommandTab()
+                return
+            }
+
+            while !self.history.isEmpty {
+                let target = self.history.removeFirst()
+                guard target.signature != current.signature else {
+                    continue
+                }
+
+                self.suppressSamplingUntil = Date().addingTimeInterval(0.8)
+                if target.activate() {
+                    self.push(current)
+                    self.current = target
+                    logAction("VN11", "jump_previous_window:\(target.appName)")
+                    return
+                }
+            }
+
+            tapCommandTab()
+        }
+    }
+
+    private func sample() {
+        guard Date() >= suppressSamplingUntil else {
+            return
+        }
+
+        guard AXIsProcessTrusted() else { return }
+
+        guard let snapshot = FocusSnapshot.capture() else {
+            return
+        }
+
+        if let current, current.signature == snapshot.signature {
+            self.current = snapshot
+            return
+        }
+
+        if let current {
+            push(current)
+        }
+        current = snapshot
+    }
+
+    private func push(_ snapshot: FocusSnapshot) {
+        history.removeAll { $0.signature == snapshot.signature }
+        history.insert(snapshot, at: 0)
+        if history.count > 10 {
+            history.removeLast(history.count - 10)
+        }
+    }
+
+    private func logTrustWarning() {
+        let now = Date()
+        guard now.timeIntervalSince(lastTrustWarning) > 30 else {
+            return
+        }
+        lastTrustWarning = now
+        fputs("VN11 focus history needs Accessibility permission for VN11BridgeRuntime; falling back to command+tab.\n", stderr)
+        fflush(stderr)
+    }
+}
+
+let focusHistory = FocusHistory()
 
 func writeBridgeStatus(mode: String, device: String, detail: String) {
     let safeDetail = detail
@@ -184,6 +392,10 @@ func logAction(_ deviceName: String, _ label: String) {
     fflush(stderr)
 }
 
+func iokitCodeString(_ code: IOReturn) -> String {
+    String(format: "0x%08x", UInt32(bitPattern: code))
+}
+
 func tapKey(_ keyCode: CGKeyCode, flags: CGEventFlags = [], deviceName: String = "VN11", label: String) {
     guard let source = eventSource() else { return }
 
@@ -225,6 +437,30 @@ func tapControlQ() {
 
 func tapReturn() {
     tapKey(returnKeyCode, label: "return_or_enter")
+}
+
+func tapCommandTab() {
+    guard let source = eventSource() else { return }
+
+    let commandDown = CGEvent(keyboardEventSource: source, virtualKey: leftCommandKeyCode, keyDown: true)
+    let tabDown = CGEvent(keyboardEventSource: source, virtualKey: tabKeyCode, keyDown: true)
+    let tabUp = CGEvent(keyboardEventSource: source, virtualKey: tabKeyCode, keyDown: false)
+    let commandUp = CGEvent(keyboardEventSource: source, virtualKey: leftCommandKeyCode, keyDown: false)
+
+    commandDown?.flags = .maskCommand
+    tabDown?.flags = .maskCommand
+    tabUp?.flags = .maskCommand
+    commandUp?.flags = []
+
+    commandDown?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    tabDown?.post(tap: .cghidEventTap)
+    usleep(60_000)
+    tabUp?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    commandUp?.post(tap: .cghidEventTap)
+
+    logAction("VN11", "command+tab_fallback")
 }
 
 func tapControlArrow(_ arrowKeyCode: CGKeyCode, label: String) {
@@ -329,29 +565,8 @@ func openSlackChannel() {
     }
 }
 
-func tapCommandW() {
-    guard let source = eventSource() else { return }
-
-    let commandDown = CGEvent(keyboardEventSource: source, virtualKey: leftCommandKeyCode, keyDown: true)
-    let wDown = CGEvent(keyboardEventSource: source, virtualKey: wKeyCode, keyDown: true)
-    let wUp = CGEvent(keyboardEventSource: source, virtualKey: wKeyCode, keyDown: false)
-    let commandUp = CGEvent(keyboardEventSource: source, virtualKey: leftCommandKeyCode, keyDown: false)
-
-    commandDown?.flags = .maskCommand
-    wDown?.flags = .maskCommand
-    wUp?.flags = .maskCommand
-
-    commandDown?.post(tap: .cghidEventTap)
-    usleep(20_000)
-    wDown?.post(tap: .cghidEventTap)
-    usleep(60_000)
-    wUp?.post(tap: .cghidEventTap)
-    usleep(20_000)
-    commandUp?.post(tap: .cghidEventTap)
-
-    let timestamp = ISO8601DateFormatter().string(from: Date())
-    fputs("\(timestamp) VN11 -> command+w\n", stderr)
-    fflush(stderr)
+func jumpToPreviousContext() {
+    focusHistory.jumpBack()
 }
 
 func focusCodex(deviceName: String = "VN11") {
@@ -594,7 +809,7 @@ func classifyAndFireGesture(state: BridgeState) {
 
     if absDx > 1_000 && absDx > absDy * 2 {
         if dx > 0 {
-            fireAction(tapCommandW, state: state)
+            fireAction(jumpToPreviousContext, state: state)
         } else {
             handleRightGesture(state: state)
         }
@@ -738,11 +953,13 @@ IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), CFRunLoopMode.de
 
 let seizeOpenResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
 guard seizeOpenResult == kIOReturnSuccess else {
-    let code = "0x\(String(seizeOpenResult, radix: 16))"
-    writeBridgeStatus(mode: "failed", device: "unknown", detail: "seize_open_failed \(code)")
+    let code = iokitCodeString(seizeOpenResult)
+    let permissionDenied = UInt32(bitPattern: seizeOpenResult) == 0xe00002e2
+    let detail = permissionDenied ? "input_monitoring_required \(code)" : "seize_open_failed \(code)"
+    writeBridgeStatus(mode: "failed", device: "unknown", detail: detail)
     fputs("Failed to open IOHIDManager with seize: \(code); exiting instead of using shared fallback.\n", stderr)
     fflush(stderr)
-    exit(2)
+    exit(permissionDenied ? 3 : 2)
 }
 
 if let deviceSet = IOHIDManagerCopyDevices(manager) {
@@ -767,7 +984,8 @@ if let deviceSet = IOHIDManagerCopyDevices(manager) {
     fflush(stderr)
 }
 
-fputs("VN11 bridge is running in HID seize mode. OK -> control+q, Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function -> YouTube. D02 is not managed by this bridge.\n", stderr)
+focusHistory.start()
+fputs("VN11 bridge is running in HID seize mode. OK -> control+q, Right -> enter, Right double-click -> Slack channel, Left -> previous focused window, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function -> YouTube. D02 is not managed by this bridge.\n", stderr)
 let keepAliveTimer = CFRunLoopTimerCreate(
     kCFAllocatorDefault,
     CFAbsoluteTimeGetCurrent() + 60,

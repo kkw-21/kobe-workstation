@@ -39,6 +39,7 @@ if [[ "$manual_only" != true ]]; then
 fi
 
 kill_supervisors
+/usr/bin/pkill -x VN11BridgeRuntime 2>/dev/null || true
 /usr/bin/pkill -x vn11_bridge 2>/dev/null || true
 /bin/rm -rf "$lock_dir" 2>/dev/null || true
 /bin/rm -f "$status_file" 2>/dev/null || true

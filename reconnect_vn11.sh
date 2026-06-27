@@ -66,7 +66,7 @@ done
 
 if vn11_hid_connected; then
     log "VN11 is in Bluetooth/HID, but bridge did not seize it: $(status_snapshot)"
-    osascript -e 'display notification "VN11 is paired, but the bridge could not capture its HID stream. Toggle Input Monitoring for vn11_bridge once, then click VN11 Off again." with title "VN11 bridge not captured"' 2>/dev/null || true
+    osascript -e 'display notification "VN11 is paired, but the bridge could not capture its HID stream. Toggle Input Monitoring for VN11BridgeRuntime once, then click VN11 Off again." with title "VN11 bridge not captured"' 2>/dev/null || true
     exit 2
 fi
 
