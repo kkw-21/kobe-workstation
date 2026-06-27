@@ -3,13 +3,33 @@ set -euo pipefail
 
 script_dir="${0:A:h}"
 cd "$script_dir"
+runtime_dir="$HOME/Library/Application Support/VN11Bridge"
 
 /usr/bin/swiftc vn11_bridge.swift -o vn11_bridge
 /usr/bin/swiftc VN11BridgeMenu.swift -o VN11BridgeMenu
+/usr/bin/codesign --force --sign - --identifier com.kobe.vn11-bridge "$script_dir/vn11_bridge"
+/bin/chmod +x start_vn11_bridge.sh reconnect_vn11.sh stop_vn11_bridge.sh install_launch_agent.sh run_vn11_bridge_forever.sh
+
+/bin/mkdir -p "$runtime_dir"
+/bin/cp \
+  vn11_bridge \
+  run_vn11_bridge_forever.sh \
+  start_vn11_bridge.sh \
+  reconnect_vn11.sh \
+  stop_vn11_bridge.sh \
+  install_launch_agent.sh \
+  focus_codex.sh \
+  open_claude.sh \
+  open_gemini.sh \
+  open_slack_channel.sh \
+  open_youtube_function.sh \
+  com.kobe.vn11-bridge.plist \
+  "$runtime_dir/"
+/bin/chmod +x "$runtime_dir"/vn11_bridge "$runtime_dir"/*.sh
 
 config_dir="$HOME/.config/vn11-bridge"
 /bin/mkdir -p "$config_dir"
-/usr/bin/printf '%s\n' "$script_dir" > "$config_dir/workdir"
+/usr/bin/printf '%s\n' "$runtime_dir" > "$config_dir/workdir"
 
 app_dir="$HOME/Applications/VN11 Bridge Menu.app"
 /bin/mkdir -p "$app_dir/Contents/MacOS"
@@ -41,6 +61,8 @@ app_dir="$HOME/Applications/VN11 Bridge Menu.app"
 PLIST
 
 /usr/bin/codesign --force --deep --sign - "$app_dir"
+"$runtime_dir/install_launch_agent.sh"
 
 echo "Built vn11_bridge and installed $app_dir"
 echo "Workdir saved to $config_dir/workdir"
+echo "Runtime installed to $runtime_dir"

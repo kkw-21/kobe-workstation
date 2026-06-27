@@ -3,10 +3,13 @@ import Foundation
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let defaultWorkdir = "/Users/kobe/Documents/Kobe Life/vn11-bridge"
     private var statusMenuItem: NSMenuItem!
     private var statusMenu: NSMenu!
     private var isHealthy = false
+
+    private var defaultWorkdir: String {
+        "\(NSHomeDirectory())/Library/Application Support/VN11Bridge"
+    }
 
     private var workdir: String {
         let configPath = "\(NSHomeDirectory())/.config/vn11-bridge/workdir"
@@ -23,9 +26,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private struct BridgeStatus {
         let bridgeRunning: Bool
         let vn11Connected: Bool
+        let bridgeSeized: Bool
+        let bridgeStatusPidAlive: Bool
+        let detail: String
 
         var healthy: Bool {
-            bridgeRunning && vn11Connected
+            bridgeRunning && vn11Connected && bridgeSeized && bridgeStatusPidAlive
         }
     }
 
@@ -54,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.target = self
         }
 
-        startBridge()
+        updateStatus()
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             self?.updateStatus()
         }
@@ -84,6 +90,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return output.contains("running")
     }
 
+    private func bridgeStatusFields() -> [String: String] {
+        let statusPath = "\(workdir)/vn11_bridge.status"
+        guard let contents = try? String(contentsOfFile: statusPath, encoding: .utf8) else {
+            return [:]
+        }
+
+        var fields: [String: String] = [:]
+        for line in contents.split(separator: "\n") {
+            let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { continue }
+            fields[parts[0]] = parts[1]
+        }
+        return fields
+    }
+
+    private func isPidRunning(_ pidString: String?) -> Bool {
+        guard let pidString, Int32(pidString) != nil else {
+            return false
+        }
+
+        let escapedPid = pidString.replacingOccurrences(of: "'", with: "'\\''")
+        let output = shell("kill -0 '\(escapedPid)' 2>/dev/null && echo alive || echo dead")
+        return output.contains("alive")
+    }
+
     private func isDeviceConnected(_ productName: String) -> Bool {
         let hidOutput = shell("""
         ioreg -r -c IOHIDDevice -l 2>/dev/null | awk '
@@ -95,9 +126,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func currentStatus() -> BridgeStatus {
-        BridgeStatus(
+        let fields = bridgeStatusFields()
+        return BridgeStatus(
             bridgeRunning: isBridgeProcessRunning(),
-            vn11Connected: isDeviceConnected("VN11")
+            vn11Connected: isDeviceConnected("VN11"),
+            bridgeSeized: fields["mode"] == "seize" && fields["device"] == "connected",
+            bridgeStatusPidAlive: isPidRunning(fields["pid"]),
+            detail: fields["detail"] ?? "no status"
         )
     }
 
@@ -108,7 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let bridgeText = status.bridgeRunning ? "bridge running" : "bridge stopped"
         let vn11Text = status.vn11Connected ? "VN11 connected" : "VN11 offline"
-        return "Status: Off (\(bridgeText), \(vn11Text))"
+        let seizeText = status.bridgeSeized ? "HID seized" : "HID not seized"
+        let pidText = status.bridgeStatusPidAlive ? "status pid alive" : "status pid stale"
+        return "Status: Off (\(bridgeText), \(vn11Text), \(seizeText), \(pidText): \(status.detail))"
     }
 
     private func updateStatus() {
@@ -183,10 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             _ = self.shell("""
-            screen -S vn11_bridge -X quit 2>/dev/null || true
-            pkill -x vn11_bridge 2>/dev/null || true
-            pkill -f '\(self.workdir)/run_vn11_bridge_forever.sh' 2>/dev/null || true
-            rm -rf /tmp/vn11_bridge_forever.lock 2>/dev/null || true
+            cd '\(self.workdir)' && ./stop_vn11_bridge.sh
             """)
             DispatchQueue.main.async {
                 self.updateStatus()

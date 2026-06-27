@@ -26,29 +26,41 @@ lives in `vn11_bridge.swift`.
 
 - `vn11_bridge.swift`: HID bridge and button mapping logic
 - `VN11BridgeMenu.swift`: menu-bar indicator and refresh/reconnect UI
-- `start_vn11_bridge.sh`: start the bridge supervisor in the background
+- `com.kobe.vn11-bridge.plist`: LaunchAgent definition for starting the bridge at login
+- `install_launch_agent.sh`: install and start the LaunchAgent
+- `start_vn11_bridge.sh`: start the bridge through launchd when installed
+- `stop_vn11_bridge.sh`: stop launchd and clear stale bridge state
 - `run_vn11_bridge_forever.sh`: keep the bridge alive and restart it if it exits
 - `reconnect_vn11.sh`: restart the bridge and open Bluetooth Settings if VN11 is offline
 - `focus_codex.sh`, `open_*.sh`: per-button actions
-- `build_and_install.sh`: compile bridge/menu and install the menu app
+- `build_and_install.sh`: compile bridge/menu, install the runtime, and install the menu app
 
 ## Build And Install
 
 ```zsh
 cd "/Users/kobe/Documents/Kobe Life/vn11-bridge"
 ./build_and_install.sh
-./start_vn11_bridge.sh
 open "$HOME/Applications/VN11 Bridge Menu.app"
 ```
 
-The install script writes the repo path to:
+The install script copies runtime files to:
+
+```text
+~/Library/Application Support/VN11Bridge
+```
+
+The LaunchAgent runs from that Application Support directory instead of
+`~/Documents`. This avoids macOS Documents privacy blocking launchd from opening
+the bridge scripts.
+
+The install script writes the runtime path to:
 
 ```text
 ~/.config/vn11-bridge/workdir
 ```
 
-The menu app reads that file so the repo can be moved without editing Swift
-source.
+The menu app reads that file. On launch it only displays status; the LaunchAgent
+owns starting the bridge. Clicking `VN11 Off` runs `reconnect_vn11.sh`.
 
 ## Karabiner Setup
 
@@ -92,8 +104,7 @@ fight the bridge and make shutter/volume behavior look wrong.
 
 1. If the menu says `VN11 Off`, click it once to run `reconnect_vn11.sh`.
 2. If Bluetooth Settings opens, power-cycle VN11 and reconnect it there.
-3. If VN11 was forgotten and re-paired, rerun `./build_and_install.sh` and
-   `./start_vn11_bridge.sh`.
+3. If VN11 was forgotten and re-paired, rerun `./build_and_install.sh`.
 4. Check HID visibility with:
 
 ```zsh
@@ -103,5 +114,11 @@ ioreg -r -c IOHIDDevice -l | awk '/"Product" = "VN11"/ { found = 1 } END { if (f
 5. Check bridge logs with:
 
 ```zsh
-tail -n 80 vn11_bridge.log
+tail -n 80 "$HOME/Library/Application Support/VN11Bridge/vn11_bridge.log"
+```
+
+6. Check bridge status with:
+
+```zsh
+cat "$HOME/Library/Application Support/VN11Bridge/vn11_bridge.status"
 ```

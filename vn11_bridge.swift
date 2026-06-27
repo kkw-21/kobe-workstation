@@ -111,11 +111,33 @@ let geminiDebounceSeconds = 1.0
 let functionDebounceSeconds = 0.5
 let logRawReports = false
 let bridgeDirectory = FileManager.default.currentDirectoryPath
+let statusFile = "\(bridgeDirectory)/vn11_bridge.status"
 let focusCodexScript = "\(bridgeDirectory)/focus_codex.sh"
 let openGeminiScript = "\(bridgeDirectory)/open_gemini.sh"
 let openClaudeScript = "\(bridgeDirectory)/open_claude.sh"
 let openYoutubeFunctionScript = "\(bridgeDirectory)/open_youtube_function.sh"
 let openSlackChannelScript = "\(bridgeDirectory)/open_slack_channel.sh"
+
+func writeBridgeStatus(mode: String, device: String, detail: String) {
+    let safeDetail = detail
+        .replacingOccurrences(of: "\n", with: " ")
+        .replacingOccurrences(of: "\r", with: " ")
+    let timestamp = ISO8601DateFormatter().string(from: Date())
+    let content = """
+    timestamp=\(timestamp)
+    mode=\(mode)
+    device=\(device)
+    detail=\(safeDetail)
+    pid=\(getpid())
+    """
+
+    do {
+        try content.write(toFile: statusFile, atomically: true, encoding: .utf8)
+    } catch {
+        fputs("Failed to write bridge status: \(error)\n", stderr)
+        fflush(stderr)
+    }
+}
 
 func intProperty(_ device: IOHIDDevice, _ key: CFString) -> Int? {
     guard let value = IOHIDDeviceGetProperty(device, key) else {
@@ -679,6 +701,7 @@ func registerDevice(_ device: IOHIDDevice) {
         contextPointer
     )
     IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+    writeBridgeStatus(mode: "seize", device: "connected", detail: "listening to \(product)")
     fputs("Listening to \(product), maxInputReportSize=\(maxInputReportSize)\n", stderr)
     fflush(stderr)
 }
@@ -691,9 +714,16 @@ let removalCallback: IOHIDDeviceCallback = { _, _, _, device in
     let key = deviceKey(device)
     let product = productName(device)
     registeredDeviceKeys.remove(key)
+    if registeredDeviceKeys.isEmpty {
+        writeBridgeStatus(mode: "seize", device: "disconnected", detail: "\(product) removed")
+    } else {
+        writeBridgeStatus(mode: "seize", device: "connected", detail: "\(product) interface removed; \(registeredDeviceKeys.count) interface(s) remain")
+    }
     fputs("VN11 device removed/disconnected: \(product). Waiting for reconnect.\n", stderr)
     fflush(stderr)
 }
+
+writeBridgeStatus(mode: "starting", device: "unknown", detail: "initializing IOHID manager")
 
 let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
 let matching: [String: Any] = [
@@ -707,20 +737,12 @@ IOHIDManagerRegisterDeviceRemovalCallback(manager, removalCallback, nil)
 IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
 
 let seizeOpenResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
-let hidModeDescription: String
-if seizeOpenResult == kIOReturnSuccess {
-    hidModeDescription = "HID seize mode"
-} else {
-    fputs("Failed to open IOHIDManager with seize: 0x\(String(seizeOpenResult, radix: 16)); falling back to shared HID mode.\n", stderr)
+guard seizeOpenResult == kIOReturnSuccess else {
+    let code = "0x\(String(seizeOpenResult, radix: 16))"
+    writeBridgeStatus(mode: "failed", device: "unknown", detail: "seize_open_failed \(code)")
+    fputs("Failed to open IOHIDManager with seize: \(code); exiting instead of using shared fallback.\n", stderr)
     fflush(stderr)
-
-    let sharedOpenResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-    guard sharedOpenResult == kIOReturnSuccess else {
-        fputs("Failed to open IOHIDManager in shared mode: 0x\(String(sharedOpenResult, radix: 16))\n", stderr)
-        exit(1)
-    }
-
-    hidModeDescription = "shared HID fallback mode"
+    exit(2)
 }
 
 if let deviceSet = IOHIDManagerCopyDevices(manager) {
@@ -735,15 +757,17 @@ if let deviceSet = IOHIDManagerCopyDevices(manager) {
             registerDevice(device)
         }
     } else {
+        writeBridgeStatus(mode: "seize", device: "missing", detail: "matched set empty")
         fputs("VN11 matched set is empty. Bridge will keep running and wait for reconnect.\n", stderr)
         fflush(stderr)
     }
 } else {
+    writeBridgeStatus(mode: "seize", device: "missing", detail: "copy devices returned nil")
     fputs("VN11 not found through IOHIDManager. Bridge will keep running and wait for reconnect.\n", stderr)
     fflush(stderr)
 }
 
-fputs("VN11 bridge is running in \(hidModeDescription). OK -> control+q, Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function -> YouTube. D02 is not managed by this bridge.\n", stderr)
+fputs("VN11 bridge is running in HID seize mode. OK -> control+q, Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function -> YouTube. D02 is not managed by this bridge.\n", stderr)
 let keepAliveTimer = CFRunLoopTimerCreate(
     kCFAllocatorDefault,
     CFAbsoluteTimeGetCurrent() + 60,
