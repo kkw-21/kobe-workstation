@@ -38,8 +38,6 @@ while true; do
     restart_delay=2
     if [[ "$exit_status" -eq 2 ]]; then
         restart_delay=15
-    elif [[ "$exit_status" -eq 3 ]]; then
-        restart_delay=60
     fi
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) vn11_bridge exited status=$exit_status; restarting in ${restart_delay}s" >> vn11_bridge.log
     sleep "$restart_delay"

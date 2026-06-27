@@ -12,7 +12,7 @@ lives in `vn11_bridge.swift`.
 - OK: `Control + Q`
 - Right: `Enter`
 - Right double-click: open Slack workspace 2 and channel `C0AK5UE4YCD`
-- Left: return to the previous focused window/context and restore mouse position
+- Left: `Command + W`
 - Up: switch to the desktop on the right with `Control + Right`
 - Up double-click: `Command + Space`
 - Down: switch to the desktop on the left with `Control + Left`
@@ -66,10 +66,6 @@ owns starting the bridge. Clicking `VN11 Off` runs `reconnect_vn11.sh`.
 Input Monitoring should authorize `VN11BridgeRuntime`. Older entries named
 `vn11_bridge` came from earlier builds that ran out of the repo directory and
 can be removed from Privacy & Security once `VN11BridgeRuntime` is present.
-The left-button focus-history feature also needs Accessibility permission for
-`VN11BridgeRuntime`; without it, Left safely falls back to `Command + Tab`.
-If the status detail says `input_monitoring_required 0xe00002e2`, toggle
-`VN11BridgeRuntime` off and on under Privacy & Security > Input Monitoring.
 
 ## Karabiner Setup
 
