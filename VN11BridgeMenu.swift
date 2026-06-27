@@ -36,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        FileManager.default.changeCurrentDirectoryPath(workdir)
+
         statusItem.button?.toolTip = "VN11 Bridge"
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusButtonClicked)
@@ -71,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let pipe = Pipe()
         task.executableURL = URL(fileURLWithPath: "/bin/zsh")
         task.arguments = ["-lc", command]
+        task.currentDirectoryURL = URL(fileURLWithPath: workdir)
         task.standardOutput = pipe
         task.standardError = pipe
 
