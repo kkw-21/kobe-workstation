@@ -6,6 +6,11 @@ cd "$script_dir" || exit 1
 
 lock_dir="/tmp/vn11_bridge_forever.lock"
 pid_file="$lock_dir/pid"
+bridge_binary="./VN11BridgeRuntime"
+
+if [[ ! -x "$bridge_binary" ]]; then
+    bridge_binary="./vn11_bridge"
+fi
 
 if ! /bin/mkdir "$lock_dir" 2>/dev/null; then
     if [[ -r "$pid_file" ]]; then
@@ -28,7 +33,7 @@ echo "$$" > "$pid_file"
 trap '/bin/rm -f "$pid_file" 2>/dev/null || true; /bin/rmdir "$lock_dir" 2>/dev/null || true' EXIT INT TERM
 
 while true; do
-    ./vn11_bridge >> vn11_bridge.log 2>&1
+    "$bridge_binary" >> vn11_bridge.log 2>&1
     exit_status=$?
     restart_delay=2
     if [[ "$exit_status" -eq 2 ]]; then

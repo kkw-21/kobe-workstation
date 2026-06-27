@@ -4,15 +4,17 @@ set -euo pipefail
 script_dir="${0:A:h}"
 cd "$script_dir"
 runtime_dir="$HOME/Library/Application Support/VN11Bridge"
+runtime_binary="VN11BridgeRuntime"
 
-/usr/bin/swiftc vn11_bridge.swift -o vn11_bridge
+/usr/bin/swiftc vn11_bridge.swift -o "$runtime_binary"
 /usr/bin/swiftc VN11BridgeMenu.swift -o VN11BridgeMenu
-/usr/bin/codesign --force --sign - --identifier com.kobe.vn11-bridge "$script_dir/vn11_bridge"
+/usr/bin/codesign --force --sign - --identifier com.kobe.vn11-bridge-runtime "$script_dir/$runtime_binary"
 /bin/chmod +x start_vn11_bridge.sh reconnect_vn11.sh stop_vn11_bridge.sh install_launch_agent.sh run_vn11_bridge_forever.sh
 
 /bin/mkdir -p "$runtime_dir"
+/bin/rm -f "$runtime_dir/vn11_bridge" "$script_dir/vn11_bridge" 2>/dev/null || true
 /bin/cp \
-  vn11_bridge \
+  "$runtime_binary" \
   run_vn11_bridge_forever.sh \
   start_vn11_bridge.sh \
   reconnect_vn11.sh \
@@ -25,7 +27,7 @@ runtime_dir="$HOME/Library/Application Support/VN11Bridge"
   open_youtube_function.sh \
   com.kobe.vn11-bridge.plist \
   "$runtime_dir/"
-/bin/chmod +x "$runtime_dir"/vn11_bridge "$runtime_dir"/*.sh
+/bin/chmod +x "$runtime_dir/$runtime_binary" "$runtime_dir"/*.sh
 
 config_dir="$HOME/.config/vn11-bridge"
 /bin/mkdir -p "$config_dir"
@@ -63,6 +65,6 @@ PLIST
 /usr/bin/codesign --force --deep --sign - "$app_dir"
 "$runtime_dir/install_launch_agent.sh"
 
-echo "Built vn11_bridge and installed $app_dir"
+echo "Built $runtime_binary and installed $app_dir"
 echo "Workdir saved to $config_dir/workdir"
 echo "Runtime installed to $runtime_dir"

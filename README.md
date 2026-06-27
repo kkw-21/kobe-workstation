@@ -25,6 +25,7 @@ lives in `vn11_bridge.swift`.
 ## Files
 
 - `vn11_bridge.swift`: HID bridge and button mapping logic
+- `VN11BridgeRuntime`: generated runtime executable from `vn11_bridge.swift`
 - `VN11BridgeMenu.swift`: menu-bar indicator and refresh/reconnect UI
 - `com.kobe.vn11-bridge.plist`: LaunchAgent definition for starting the bridge at login
 - `install_launch_agent.sh`: install and start the LaunchAgent
@@ -61,6 +62,10 @@ The install script writes the runtime path to:
 
 The menu app reads that file. On launch it only displays status; the LaunchAgent
 owns starting the bridge. Clicking `VN11 Off` runs `reconnect_vn11.sh`.
+
+Input Monitoring should authorize `VN11BridgeRuntime`. Older entries named
+`vn11_bridge` came from earlier builds that ran out of the repo directory and
+can be removed from Privacy & Security once `VN11BridgeRuntime` is present.
 
 ## Karabiner Setup
 
