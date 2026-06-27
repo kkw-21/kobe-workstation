@@ -89,7 +89,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func isBridgeProcessRunning() -> Bool {
-        let output = shell("pgrep -x vn11_bridge >/dev/null && echo running || echo stopped")
+        let output = shell("""
+        if pgrep -x VN11BridgeRuntime >/dev/null || pgrep -x vn11_bridge >/dev/null; then
+          echo running
+        else
+          echo stopped
+        fi
+        """)
         return output.contains("running")
     }
 
@@ -130,11 +136,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func currentStatus() -> BridgeStatus {
         let fields = bridgeStatusFields()
+        let statusPidAlive = isPidRunning(fields["pid"])
         return BridgeStatus(
-            bridgeRunning: isBridgeProcessRunning(),
+            bridgeRunning: isBridgeProcessRunning() || statusPidAlive,
             vn11Connected: isDeviceConnected("VN11"),
             bridgeSeized: fields["mode"] == "seize" && fields["device"] == "connected",
-            bridgeStatusPidAlive: isPidRunning(fields["pid"]),
+            bridgeStatusPidAlive: statusPidAlive,
             detail: fields["detail"] ?? "no status"
         )
     }
