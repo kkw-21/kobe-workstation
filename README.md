@@ -19,7 +19,7 @@ lives in `vn11_bridge.swift`.
 - Down double-click: open Terminal
 - Shutter: focus Codex and click its current input area
 - Zoom In: open Gemini in Chrome
-- Zoom Out: focus Claude Desktop and click its current input area
+- Zoom Out: focus Claude Desktop and focus its current prompt via Accessibility
 - Function: open the configured YouTube playlist URL in Chrome
 
 ## Files
@@ -33,7 +33,7 @@ lives in `vn11_bridge.swift`.
 - `stop_vn11_bridge.sh`: stop launchd and clear stale bridge state
 - `run_vn11_bridge_forever.sh`: keep the bridge alive and restart it if it exits
 - `reconnect_vn11.sh`: restart the bridge and open Bluetooth Settings if VN11 is offline
-- `focus_codex.sh`, `open_*.sh`: per-button actions
+- `focus_codex.sh`, `focus_claude_prompt.swift`, `open_*.sh`: per-button actions
 - `build_and_install.sh`: compile bridge/menu, install the runtime, and install the menu app
 
 ## Build And Install

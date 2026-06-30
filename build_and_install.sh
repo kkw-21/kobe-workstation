@@ -22,6 +22,7 @@ runtime_binary="VN11BridgeRuntime"
   install_launch_agent.sh \
   focus_codex.sh \
   focus_claude_desktop.sh \
+  focus_claude_prompt.swift \
   open_claude.sh \
   open_gemini.sh \
   open_slack_channel.sh \
