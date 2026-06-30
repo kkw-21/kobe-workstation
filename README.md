@@ -19,8 +19,7 @@ lives in `vn11_bridge.swift`.
 - Down double-click: open Terminal
 - Shutter: focus Codex and click its current input area
 - Zoom In: open Gemini in Chrome
-- Zoom Out: open Claude in Chrome
-- Zoom Out double-click: focus Claude Desktop and click its current input area
+- Zoom Out: focus Claude Desktop and click its current input area
 - Function: open the configured YouTube playlist URL in Chrome
 
 ## Files
