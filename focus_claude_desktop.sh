@@ -37,7 +37,7 @@ tell application "System Events"
                         set {x, y} to position of window 1
                         set {w, h} to size of window 1
                         set targetX to (x + (w / 2)) as integer
-                        set targetY to (y + h - 72) as integer
+                        set targetY to (y + h - 175) as integer
                         click at {targetX, targetY}
                         set didClick to true
                         exit repeat
