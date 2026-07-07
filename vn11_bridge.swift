@@ -117,6 +117,9 @@ let openGeminiScript = "\(bridgeDirectory)/open_gemini.sh"
 let openClaudeScript = "\(bridgeDirectory)/open_claude.sh"
 let openYoutubeFunctionScript = "\(bridgeDirectory)/open_youtube_function.sh"
 let openSlackChannelScript = "\(bridgeDirectory)/open_slack_channel.sh"
+let downDeleteFlagFile = "\(bridgeDirectory)/enable_down_delete"
+let downDeleteEnabled = ProcessInfo.processInfo.environment["VN11_ENABLE_DOWN_DELETE"] == "1" ||
+    FileManager.default.fileExists(atPath: downDeleteFlagFile)
 
 func writeBridgeStatus(mode: String, device: String, detail: String) {
     let safeDetail = detail
@@ -508,7 +511,100 @@ func handleUpGesture(state: BridgeState) {
     }
 }
 
+// When the cursor is active in an editable text field, Down deletes toward the cursor:
+// first everything to its left, then (once the left is empty) everything to its right.
+// Detection and deletion go through System Events in one osascript call: raw AX queries
+// from this process return cannotComplete/noValue for Chromium/Electron apps, while
+// System Events (like the desktop-switch path) reads their focused element reliably.
+// Returns true if the press was consumed as a delete (i.e. a text field was focused).
+let downDeleteScript = """
+set editableRoles to {"AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"}
+tell application "System Events"
+    set p to first application process whose frontmost is true
+    try
+        set f to value of attribute "AXFocusedUIElement" of p
+        set r to value of attribute "AXRole" of f
+    on error
+        return "no"
+    end try
+    if editableRoles does not contain r then return "no"
+    set leftCount to -1
+    try
+        set sel to value of attribute "AXSelectedTextRange" of f
+        set leftCount to (item 1 of sel) - 1
+    end try
+    if leftCount is not 0 then
+        key code 126 using {command down, shift down}
+        delay 0.05
+        key code 51
+        return "left"
+    else
+        key code 125 using {command down, shift down}
+        delay 0.05
+        key code 51
+        return "right"
+    end if
+end tell
+"""
+
+func tryDeleteAroundCursor() -> Bool {
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    task.arguments = ["-e", downDeleteScript]
+    let stdout = Pipe()
+    let stderrPipe = Pipe()
+    task.standardOutput = stdout
+    task.standardError = stderrPipe
+
+    do {
+        try task.run()
+    } catch {
+        fputs("Failed to run down-delete osascript: \(error)\n", stderr)
+        fflush(stderr)
+        return false
+    }
+
+    let deadline = Date().addingTimeInterval(3.0)
+    while task.isRunning && Date() < deadline {
+        usleep(50_000)
+    }
+    if task.isRunning {
+        task.terminate()
+        fputs("down-delete osascript timed out\n", stderr)
+        fflush(stderr)
+        return false
+    }
+
+    let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+    if !errData.isEmpty, let errText = String(data: errData, encoding: .utf8), !errText.isEmpty {
+        fputs("down-delete osascript stderr: \(errText)", stderr)
+        fflush(stderr)
+    }
+
+    let data = stdout.fileHandleForReading.readDataToEndOfFile()
+    let out = String(data: data, encoding: .utf8)?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+    switch out {
+    case "left":
+        logAction("VN11", "delete_left_of_cursor")
+        return true
+    case "right":
+        logAction("VN11", "delete_right_of_cursor")
+        return true
+    default:
+        return false
+    }
+}
+
 func handleDownGesture(state: BridgeState) {
+    // Cursor-active state: act immediately as a delete, bypassing the desktop/terminal double-click.
+    if downDeleteEnabled && tryDeleteAroundCursor() {
+        state.hasPendingDownClick = false
+        state.pendingDownClickToken += 1
+        return
+    }
+
     if state.hasPendingDownClick {
         state.hasPendingDownClick = false
         state.pendingDownClickToken += 1
@@ -767,7 +863,8 @@ if let deviceSet = IOHIDManagerCopyDevices(manager) {
     fflush(stderr)
 }
 
-fputs("VN11 bridge is running in HID seize mode. OK -> control+q, Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function -> YouTube. D02 is not managed by this bridge.\n", stderr)
+let downDeleteStatus = downDeleteEnabled ? "enabled" : "disabled"
+fputs("VN11 bridge is running in HID seize mode. OK -> control+q, Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Down text-delete -> \(downDeleteStatus), Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function -> YouTube. D02 is not managed by this bridge.\n", stderr)
 let keepAliveTimer = CFRunLoopTimerCreate(
     kCFAllocatorDefault,
     CFAbsoluteTimeGetCurrent() + 60,

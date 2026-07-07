@@ -36,12 +36,16 @@ bridge_seized() {
         /bin/kill -0 "$pid" 2>/dev/null
 }
 
-if /usr/bin/pgrep -x vn11_bridge >/dev/null && bridge_seized; then
+runtime_running() {
+    /usr/bin/pgrep -x VN11BridgeRuntime >/dev/null || /usr/bin/pgrep -x vn11_bridge >/dev/null
+}
+
+if runtime_running && bridge_seized; then
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) vn11_bridge already running and seized"
     exit 0
 fi
 
-if /usr/bin/pgrep -x vn11_bridge >/dev/null; then
+if runtime_running; then
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) vn11_bridge running but not seized; restarting"
 fi
 

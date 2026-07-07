@@ -17,6 +17,7 @@ lives in `vn11_bridge.swift`.
 - Up double-click: `Command + Space`
 - Down: switch to the desktop on the left with `Control + Left`
 - Down double-click: open Terminal
+- Down text-delete experiment: disabled by default; create `~/Library/Application Support/VN11Bridge/enable_down_delete` or launch with `VN11_ENABLE_DOWN_DELETE=1` to enable cursor-aware deletion
 - Shutter: focus Codex and click its current input area
 - Zoom In: open Gemini in Chrome
 - Zoom Out: focus Claude Desktop and focus its current prompt via Accessibility
@@ -33,6 +34,7 @@ lives in `vn11_bridge.swift`.
 - `stop_vn11_bridge.sh`: stop launchd and clear stale bridge state
 - `run_vn11_bridge_forever.sh`: keep the bridge alive and restart it if it exits
 - `reconnect_vn11.sh`: restart the bridge and open Bluetooth Settings if VN11 is offline
+- `vn11_connect.swift` / `VN11Connect`: poke the VN11 Bluetooth connection before reconnecting the bridge
 - `focus_codex.sh`, `focus_claude_prompt.swift`, `open_*.sh`: per-button actions
 - `build_and_install.sh`: compile bridge/menu, install the runtime, and install the menu app
 
@@ -62,6 +64,8 @@ The install script writes the runtime path to:
 
 The menu app reads that file. On launch it only displays status; the LaunchAgent
 owns starting the bridge. Clicking `VN11 Off` runs `reconnect_vn11.sh`.
+Reconnect first pokes the VN11 Bluetooth address with `VN11Connect`, which helps
+when macOS shows the HID device but it has not started emitting input reports.
 
 Input Monitoring should authorize `VN11BridgeRuntime`. Older entries named
 `vn11_bridge` came from earlier builds that ran out of the repo directory and

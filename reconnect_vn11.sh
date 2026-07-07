@@ -44,11 +44,21 @@ status_snapshot() {
     fi
 }
 
+wake_vn11_bluetooth() {
+    if [[ -x "$workdir/VN11Connect" ]]; then
+        "$workdir/VN11Connect" >> vn11_bridge.log 2>&1 || true
+    elif [[ -x "/Users/kobe/Documents/Kobe Life/vn11_connect" ]]; then
+        "/Users/kobe/Documents/Kobe Life/vn11_connect" >> vn11_bridge.log 2>&1 || true
+    fi
+}
+
 log "requested"
+wake_vn11_bluetooth
 
 "$workdir/stop_vn11_bridge.sh"
 
 sleep 1
+wake_vn11_bluetooth
 ./start_vn11_bridge.sh >> vn11_bridge.log 2>&1 || true
 
 if wait_for_bridge_seize; then
@@ -66,7 +76,7 @@ done
 
 if vn11_hid_connected; then
     log "VN11 is in Bluetooth/HID, but bridge did not seize it: $(status_snapshot)"
-    osascript -e 'display notification "VN11 is paired, but the bridge could not capture its HID stream. Toggle Input Monitoring for vn11_bridge once, then click VN11 Off again." with title "VN11 bridge not captured"' 2>/dev/null || true
+    osascript -e 'display notification "VN11 is paired, but the bridge could not capture its HID stream. Toggle Input Monitoring for VN11BridgeRuntime once, then click VN11 Off again." with title "VN11 bridge not captured"' 2>/dev/null || true
     exit 2
 fi
 
