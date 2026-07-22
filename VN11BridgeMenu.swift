@@ -5,6 +5,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var statusMenuItem: NSMenuItem!
     private var statusMenu: NSMenu!
+    private var typelessModeMenuItem: NSMenuItem!
+    private var codexModeMenuItem: NSMenuItem!
     private var isHealthy = false
 
     private var defaultWorkdir: String {
@@ -21,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         return defaultWorkdir
+    }
+
+    private var okModeConfigPath: String {
+        "\(NSHomeDirectory())/.config/vn11-bridge/ok_mode"
     }
 
     private struct BridgeStatus {
@@ -48,6 +54,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusMenuItem = NSMenuItem(title: "Status: checking...", action: nil, keyEquivalent: "")
         menu.addItem(statusMenuItem)
         menu.addItem(NSMenuItem.separator())
+        let okModeMenu = NSMenu()
+        typelessModeMenuItem = NSMenuItem(title: "Typeless — Right Control", action: #selector(selectTypelessMode), keyEquivalent: "")
+        codexModeMenuItem = NSMenuItem(title: "Codex — Control + Q", action: #selector(selectCodexMode), keyEquivalent: "")
+        okModeMenu.addItem(typelessModeMenuItem)
+        okModeMenu.addItem(codexModeMenuItem)
+        let okModeMenuItem = NSMenuItem(title: "OK Button Mode", action: nil, keyEquivalent: "")
+        okModeMenuItem.submenu = okModeMenu
+        menu.addItem(okModeMenuItem)
+        menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Refresh / Reconnect", action: #selector(refreshBridge), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Open Bluetooth Settings", action: #selector(openBluetoothSettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Start", action: #selector(startBridge), keyEquivalent: ""))
@@ -61,7 +76,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for item in menu.items {
             item.target = self
         }
+        typelessModeMenuItem.target = self
+        codexModeMenuItem.target = self
 
+        updateOkModeMenu()
         updateStatus()
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             self?.updateStatus()
@@ -164,6 +182,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.attributedTitle = indicatorTitle(isHealthy: status.healthy)
         statusItem.button?.toolTip = status.healthy ? "VN11 On - click for menu" : "VN11 Off - click to refresh"
         statusMenuItem.title = statusText(for: status)
+        updateOkModeMenu()
+    }
+
+    private func currentOkMode() -> String {
+        guard let contents = try? String(contentsOfFile: okModeConfigPath, encoding: .utf8) else {
+            return "typeless"
+        }
+        let mode = contents.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return mode == "codex" ? "codex" : "typeless"
+    }
+
+    private func updateOkModeMenu() {
+        let mode = currentOkMode()
+        typelessModeMenuItem?.state = mode == "typeless" ? .on : .off
+        codexModeMenuItem?.state = mode == "codex" ? .on : .off
+    }
+
+    private func setOkMode(_ mode: String) {
+        let configDirectory = (okModeConfigPath as NSString).deletingLastPathComponent
+        do {
+            try FileManager.default.createDirectory(atPath: configDirectory, withIntermediateDirectories: true)
+            try "\(mode)\n".write(toFile: okModeConfigPath, atomically: true, encoding: .utf8)
+            updateOkModeMenu()
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not change OK Button mode"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    @objc private func selectTypelessMode() {
+        setOkMode("typeless")
+    }
+
+    @objc private func selectCodexMode() {
+        setOkMode("codex")
     }
 
     private func indicatorTitle(isHealthy: Bool) -> NSAttributedString {

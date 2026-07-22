@@ -41,13 +41,15 @@ final class BridgeState {
     var lastShutterFire = Date.distantPast
     var lastGeminiFire = Date.distantPast
     var lastClaudeFire = Date.distantPast
-    var lastFunctionFire = Date.distantPast
+    var lastFunctionFrame = Date.distantPast
     var hasPendingUpClick = false
     var pendingUpClickToken = 0
     var hasPendingDownClick = false
     var pendingDownClickToken = 0
     var hasPendingRightClick = false
     var pendingRightClickToken = 0
+    var hasPendingFunctionClick = false
+    var pendingFunctionClickToken = 0
 
     func begin(x: Int, y: Int, mode: UInt8, zoomMetric: Int) {
         gestureActive = true
@@ -95,6 +97,7 @@ var buffers: [ReportBuffer] = []
 var contexts: [DeviceContext] = []
 var registeredDeviceKeys = Set<String>()
 let leftControlKeyCode: CGKeyCode = 59
+let rightControlKeyCode: CGKeyCode = 62
 let returnKeyCode: CGKeyCode = 36
 let leftCommandKeyCode: CGKeyCode = 55
 let qKeyCode: CGKeyCode = 12
@@ -106,9 +109,10 @@ let debounceSeconds = 0.35
 let upDoubleClickSeconds = 0.38
 let downDoubleClickSeconds = 0.38
 let rightDoubleClickSeconds = 0.38
+let functionDoubleClickSeconds = 0.38
+let functionFrameDebounceSeconds = 0.12
 let shutterDebounceSeconds = 0.8
 let geminiDebounceSeconds = 1.0
-let functionDebounceSeconds = 0.5
 let logRawReports = false
 let bridgeDirectory = FileManager.default.currentDirectoryPath
 let statusFile = "\(bridgeDirectory)/vn11_bridge.status"
@@ -118,6 +122,7 @@ let openClaudeScript = "\(bridgeDirectory)/open_claude.sh"
 let openYoutubeFunctionScript = "\(bridgeDirectory)/open_youtube_function.sh"
 let openSlackChannelScript = "\(bridgeDirectory)/open_slack_channel.sh"
 let downDeleteFlagFile = "\(bridgeDirectory)/enable_down_delete"
+let okModeConfigFile = "\(NSHomeDirectory())/.config/vn11-bridge/ok_mode"
 let downDeleteEnabled = ProcessInfo.processInfo.environment["VN11_ENABLE_DOWN_DELETE"] == "1" ||
     FileManager.default.fileExists(atPath: downDeleteFlagFile)
 
@@ -224,6 +229,42 @@ func tapControlQ() {
     controlUp?.post(tap: .cghidEventTap)
 
     logAction("VN11", "control+q")
+}
+
+enum OkButtonMode: String {
+    case typeless
+    case codex
+}
+
+func currentOkButtonMode() -> OkButtonMode {
+    guard let contents = try? String(contentsOfFile: okModeConfigFile, encoding: .utf8) else {
+        return .typeless
+    }
+
+    return OkButtonMode(rawValue: contents.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) ?? .typeless
+}
+
+func tapRightControl() {
+    guard let source = eventSource() else { return }
+
+    let down = CGEvent(keyboardEventSource: source, virtualKey: rightControlKeyCode, keyDown: true)
+    let up = CGEvent(keyboardEventSource: source, virtualKey: rightControlKeyCode, keyDown: false)
+    down?.flags = .maskControl
+    up?.flags = []
+    down?.post(tap: .cghidEventTap)
+    usleep(60_000)
+    up?.post(tap: .cghidEventTap)
+
+    logAction("VN11", "right_control (typeless mode)")
+}
+
+func fireOkButton() {
+    switch currentOkButtonMode() {
+    case .typeless:
+        tapRightControl()
+    case .codex:
+        tapControlQ()
+    }
 }
 
 func tapReturn() {
@@ -453,13 +494,7 @@ func looksLikeFunctionFrame(x: Int, y: Int, mode: UInt8) -> Bool {
         (x == 0xa554 && y == 0x2a)
 }
 
-func fireFunctionKey(state: BridgeState) {
-    let now = Date()
-    guard now.timeIntervalSince(state.lastFunctionFire) >= functionDebounceSeconds else {
-        return
-    }
-
-    state.lastFunctionFire = now
+func openYoutubeFromFunction() {
     DispatchQueue.global(qos: .userInitiated).async {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: openYoutubeFunctionScript)
@@ -473,9 +508,67 @@ func fireFunctionKey(state: BridgeState) {
             return
         }
 
-        let timestamp = ISO8601DateFormatter().string(from: Date())
-        fputs("\(timestamp) VN11 -> open_youtube_function\n", stderr)
-        fflush(stderr)
+        logAction("VN11", "function_single_click -> open_youtube")
+    }
+}
+
+func tapCommandControlReturn() {
+    guard let source = eventSource() else { return }
+
+    let commandDown = CGEvent(keyboardEventSource: source, virtualKey: leftCommandKeyCode, keyDown: true)
+    let controlDown = CGEvent(keyboardEventSource: source, virtualKey: leftControlKeyCode, keyDown: true)
+    let returnDown = CGEvent(keyboardEventSource: source, virtualKey: returnKeyCode, keyDown: true)
+    let returnUp = CGEvent(keyboardEventSource: source, virtualKey: returnKeyCode, keyDown: false)
+    let controlUp = CGEvent(keyboardEventSource: source, virtualKey: leftControlKeyCode, keyDown: false)
+    let commandUp = CGEvent(keyboardEventSource: source, virtualKey: leftCommandKeyCode, keyDown: false)
+
+    commandDown?.flags = .maskCommand
+    controlDown?.flags = [.maskCommand, .maskControl]
+    returnDown?.flags = [.maskCommand, .maskControl]
+    returnUp?.flags = [.maskCommand, .maskControl]
+    controlUp?.flags = .maskCommand
+    commandUp?.flags = []
+
+    commandDown?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    controlDown?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    returnDown?.post(tap: .cghidEventTap)
+    usleep(60_000)
+    returnUp?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    controlUp?.post(tap: .cghidEventTap)
+    usleep(20_000)
+    commandUp?.post(tap: .cghidEventTap)
+
+    logAction("VN11", "function_double_click -> command+control+return")
+}
+
+func handleFunctionClick(state: BridgeState) {
+    let now = Date()
+    guard now.timeIntervalSince(state.lastFunctionFrame) >= functionFrameDebounceSeconds else {
+        return
+    }
+
+    state.lastFunctionFrame = now
+    if state.hasPendingFunctionClick {
+        state.hasPendingFunctionClick = false
+        state.pendingFunctionClickToken += 1
+        tapCommandControlReturn()
+        return
+    }
+
+    state.hasPendingFunctionClick = true
+    state.pendingFunctionClickToken += 1
+    let token = state.pendingFunctionClickToken
+
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + functionDoubleClickSeconds) {
+        guard state.hasPendingFunctionClick && state.pendingFunctionClickToken == token else {
+            return
+        }
+
+        state.hasPendingFunctionClick = false
+        openYoutubeFromFunction()
     }
 }
 
@@ -734,7 +827,7 @@ let callback: IOHIDReportCallback = { context, _, _, _, reportID, report, report
 
     if looksLikeFunctionFrame(x: x, y: y, mode: mode) {
         if pressed {
-            fireFunctionKey(state: state)
+            handleFunctionClick(state: state)
         }
         return
     }
@@ -756,7 +849,7 @@ let callback: IOHIDReportCallback = { context, _, _, _, reportID, report, report
 
     if state.okKeyDown {
         state.okKeyDown = false
-        tapControlQ()
+        fireOkButton()
         state.resetGesture()
         return
     }
@@ -864,7 +957,7 @@ if let deviceSet = IOHIDManagerCopyDevices(manager) {
 }
 
 let downDeleteStatus = downDeleteEnabled ? "enabled" : "disabled"
-fputs("VN11 bridge is running in HID seize mode. OK -> control+q, Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Down text-delete -> \(downDeleteStatus), Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function -> YouTube. D02 is not managed by this bridge.\n", stderr)
+fputs("VN11 bridge is running in HID seize mode. OK -> configurable (Typeless: right control, Codex: control+q), Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Down text-delete -> \(downDeleteStatus), Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function single-click -> YouTube, Function double-click -> command+control+return. D02 is not managed by this bridge.\n", stderr)
 let keepAliveTimer = CFRunLoopTimerCreate(
     kCFAllocatorDefault,
     CFAbsoluteTimeGetCurrent() + 60,

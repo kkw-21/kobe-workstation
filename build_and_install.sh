@@ -45,6 +45,9 @@ fi
 config_dir="$HOME/.config/vn11-bridge"
 /bin/mkdir -p "$config_dir"
 /usr/bin/printf '%s\n' "$runtime_dir" > "$config_dir/workdir"
+if [[ ! -f "$config_dir/ok_mode" ]]; then
+  /usr/bin/printf '%s\n' "typeless" > "$config_dir/ok_mode"
+fi
 
 app_dir="$HOME/Applications/VN11 Bridge Menu.app"
 /bin/mkdir -p "$app_dir/Contents/MacOS"
