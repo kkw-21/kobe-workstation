@@ -40,12 +40,21 @@ runtime_running() {
     /usr/bin/pgrep -x VN11BridgeRuntime >/dev/null || /usr/bin/pgrep -x vn11_bridge >/dev/null
 }
 
-if runtime_running && bridge_seized; then
+runtime_count() {
+    { /usr/bin/pgrep -x VN11BridgeRuntime; /usr/bin/pgrep -x vn11_bridge; } 2>/dev/null | /usr/bin/grep -c .
+}
+
+# A healthy system has exactly one runtime. More than one means a stray copy
+# (e.g. from a login item) is racing the managed one for the HID seize —
+# fall through to a clean restart instead of reporting "already running".
+if runtime_running && bridge_seized && [[ "$(runtime_count)" -eq 1 ]]; then
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) vn11_bridge already running and seized"
     exit 0
 fi
 
-if runtime_running; then
+if [[ "$(runtime_count)" -gt 1 ]]; then
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) duplicate vn11_bridge runtimes detected; restarting cleanly"
+elif runtime_running; then
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) vn11_bridge running but not seized; restarting"
 fi
 

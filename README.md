@@ -9,7 +9,9 @@ lives in `vn11_bridge.swift`.
 
 ## Current Mapping
 
-- OK: `Control + Q`
+- OK (configurable from the menu-bar app):
+  - Typeless mode: `Right Control`
+  - Codex mode: `Control + Q`
 - Right: `Enter`
 - Right double-click: open Slack workspace 2 and channel `C0AK5UE4YCD`
 - Left: `Command + W`
@@ -21,7 +23,8 @@ lives in `vn11_bridge.swift`.
 - Shutter: focus Codex and click its current input area
 - Zoom In: open Gemini in Chrome
 - Zoom Out: focus Claude Desktop and focus its current prompt via Accessibility
-- Function: open the configured YouTube playlist URL in Chrome
+- Function single-click: open the configured YouTube playlist URL in Chrome
+- Function double-click: `Command + Control + Return`
 
 ## Files
 
@@ -67,9 +70,35 @@ owns starting the bridge. Clicking `VN11 Off` runs `reconnect_vn11.sh`.
 Reconnect first pokes the VN11 Bluetooth address with `VN11Connect`, which helps
 when macOS shows the HID device but it has not started emitting input reports.
 
+The menu's **OK Button Mode** submenu switches the OK button immediately without
+rebuilding or restarting the runtime. The selection is stored in
+`~/.config/vn11-bridge/ok_mode` and persists across restarts. New installs default
+to Typeless mode; an existing selection is preserved during later installs.
+
 Input Monitoring should authorize `VN11BridgeRuntime`. Older entries named
 `vn11_bridge` came from earlier builds that ran out of the repo directory and
 can be removed from Privacy & Security once `VN11BridgeRuntime` is present.
+
+## Process Management
+
+Exactly one `VN11BridgeRuntime` process may run at a time, and the LaunchAgent
+(`com.kobe.vn11-bridge` → `run_vn11_bridge_forever.sh`) is its only owner. Two
+runtimes race for the HID seize: whichever wins handles input, and killing the
+wrong one leaves the remote dead until a restart.
+
+Guards against duplicates:
+
+- The supervisor kills any runtime it does not own before starting its child.
+- `start_vn11_bridge.sh` treats more than one live runtime as unhealthy and
+  restarts cleanly instead of reporting "already running".
+- `install_launch_agent.sh` removes stray `VN11BridgeRuntime` / `vn11_bridge`
+  **Login Items** — a login item pointing at the runtime binary silently
+  launches an unmanaged duplicate at every login. Never add the runtime to
+  System Settings → Login Items; only `VN11 Bridge Menu` belongs there.
+
+If the remote goes dead, check `vn11_bridge.status` in the Application Support
+directory: a stale `timestamp` means the surviving process does not hold the
+seize — run `reconnect_vn11.sh` to restart and re-seize.
 
 ## Karabiner Setup
 
