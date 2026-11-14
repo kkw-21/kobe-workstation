@@ -76,11 +76,11 @@ done
 
 if vn11_hid_connected; then
     log "VN11 is in Bluetooth/HID, but bridge did not seize it: $(status_snapshot)"
-    osascript -e 'display notification "VN11 is paired, but the bridge could not capture its HID stream. Toggle Input Monitoring for VN11BridgeRuntime once, then click VN11 Off again." with title "VN11 bridge not captured"' 2>/dev/null || true
+    osascript -e 'display notification "VN11 is paired, but the bridge could not capture its HID stream. Toggle Input Monitoring for VN11BridgeRuntime once, then click Lovely Remote Off again." with title "Lovely Remote not captured"' 2>/dev/null || true
     exit 2
 fi
 
 log "VN11 still missing from HID; opening Bluetooth Settings"
 open "x-apple.systempreferences:com.apple.BluetoothSettings" 2>/dev/null || open "/System/Library/PreferencePanes/Bluetooth.prefPane" 2>/dev/null || true
-osascript -e 'display notification "VN11 is not broadcasting to macOS. Power-cycle VN11 or press a button, then click it in Bluetooth Settings." with title "VN11 still offline"' 2>/dev/null || true
+osascript -e 'display notification "VN11 is not broadcasting to macOS. Power-cycle VN11 or press a button, then click it in Bluetooth Settings." with title "Lovely Remote offline"' 2>/dev/null || true
 exit 1

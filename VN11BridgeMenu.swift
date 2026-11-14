@@ -44,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         FileManager.default.changeCurrentDirectoryPath(workdir)
 
-        statusItem.button?.toolTip = "VN11 Bridge"
+        statusItem.button?.toolTip = "Lovely Remote"
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusButtonClicked)
         statusItem.button?.sendAction(on: [.leftMouseUp])
@@ -180,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let status = currentStatus()
         isHealthy = status.healthy
         statusItem.button?.attributedTitle = indicatorTitle(isHealthy: status.healthy)
-        statusItem.button?.toolTip = status.healthy ? "VN11 On - click for menu" : "VN11 Off - click to refresh"
+        statusItem.button?.toolTip = status.healthy ? "Lovely Remote On - click for menu" : "Lovely Remote Off - click to refresh"
         statusMenuItem.title = statusText(for: status)
         updateOkModeMenu()
     }
@@ -231,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ]
         ))
         title.append(NSAttributedString(
-            string: isHealthy ? "VN11 On" : "VN11 Off",
+            string: isHealthy ? "Lovely Remote On" : "Lovely Remote Off",
             attributes: [
                 .foregroundColor: NSColor.labelColor,
                 .font: NSFont.systemFont(ofSize: 13),
@@ -258,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func refreshBridge() {
-        statusItem.button?.attributedTitle = NSAttributedString(string: "● VN11 Refresh", attributes: [
+        statusItem.button?.attributedTitle = NSAttributedString(string: "● Lovely Remote Refresh", attributes: [
             .foregroundColor: NSColor.systemOrange,
             .font: NSFont.systemFont(ofSize: 13),
         ])

@@ -12,6 +12,10 @@ if [[ -z "$codesign_identity" ]]; then
 fi
 
 if [[ -z "$codesign_identity" ]]; then
+  codesign_identity="$(/usr/bin/security find-identity -v -p codesigning 2>/dev/null | /usr/bin/awk -F\" '/Developer ID Application:/ { print $2; exit }')"
+fi
+
+if [[ -z "$codesign_identity" ]]; then
   codesign_identity="-"
 fi
 
@@ -32,11 +36,14 @@ fi
   stop_vn11_bridge.sh \
   install_launch_agent.sh \
   focus_codex.sh \
+  focus_codex_prompt.swift \
   focus_claude_desktop.sh \
   focus_claude_prompt.swift \
   open_claude.sh \
   open_gemini.sh \
+  toggle_claude_dictation.sh \
   open_slack_channel.sh \
+  open_reframed.sh \
   open_youtube_function.sh \
   com.kobe.vn11-bridge.plist \
   "$runtime_dir/"
@@ -49,7 +56,12 @@ if [[ ! -f "$config_dir/ok_mode" ]]; then
   /usr/bin/printf '%s\n' "typeless" > "$config_dir/ok_mode"
 fi
 
-app_dir="$HOME/Applications/VN11 Bridge Menu.app"
+app_dir="$HOME/Applications/Lovely Remote.app"
+legacy_app_dir="$HOME/Applications/VN11 Bridge Menu.app"
+# Keep the existing app directory identity when migrating the display name.
+if [[ -d "$legacy_app_dir" && ! -e "$app_dir" ]]; then
+  /bin/mv "$legacy_app_dir" "$app_dir"
+fi
 /bin/mkdir -p "$app_dir/Contents/MacOS"
 /bin/cp VN11BridgeMenu "$app_dir/Contents/MacOS/VN11BridgeMenu"
 /bin/chmod +x "$app_dir/Contents/MacOS/VN11BridgeMenu"
@@ -65,7 +77,9 @@ app_dir="$HOME/Applications/VN11 Bridge Menu.app"
   <key>CFBundleIdentifier</key>
   <string>com.kobe.vn11-bridge-menu</string>
   <key>CFBundleName</key>
-  <string>VN11 Bridge Menu</string>
+  <string>Lovely Remote</string>
+  <key>CFBundleDisplayName</key>
+  <string>Lovely Remote</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

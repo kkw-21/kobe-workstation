@@ -121,6 +121,7 @@ let openGeminiScript = "\(bridgeDirectory)/open_gemini.sh"
 let openClaudeScript = "\(bridgeDirectory)/open_claude.sh"
 let openYoutubeFunctionScript = "\(bridgeDirectory)/open_youtube_function.sh"
 let openSlackChannelScript = "\(bridgeDirectory)/open_slack_channel.sh"
+let openReframedScript = "\(bridgeDirectory)/open_reframed.sh"
 let downDeleteFlagFile = "\(bridgeDirectory)/enable_down_delete"
 let okModeConfigFile = "\(NSHomeDirectory())/.config/vn11-bridge/ok_mode"
 let downDeleteEnabled = ProcessInfo.processInfo.environment["VN11_ENABLE_DOWN_DELETE"] == "1" ||
@@ -327,29 +328,26 @@ func tapCommandSpace() {
     }
 }
 
-func openNewTerminal() {
+func openReframed() {
     DispatchQueue.global(qos: .userInitiated).async {
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        task.arguments = [
-            "-e",
-            "tell application \"Terminal\" to activate",
-            "-e",
-            "tell application \"Terminal\" to do script \"\"",
-        ]
+        task.executableURL = URL(fileURLWithPath: openReframedScript)
 
         do {
             try task.run()
             task.waitUntilExit()
         } catch {
-            fputs("Failed to open Terminal: \(error)\n", stderr)
+            fputs("Failed to run open_reframed.sh: \(error)\n", stderr)
             fflush(stderr)
             return
         }
 
-        let timestamp = ISO8601DateFormatter().string(from: Date())
-        fputs("\(timestamp) VN11 -> open_terminal\n", stderr)
-        fflush(stderr)
+        guard task.terminationStatus == 0 else {
+            fputs("open_reframed.sh exited status=\(task.terminationStatus)\n", stderr)
+            fflush(stderr)
+            return
+        }
+        logAction("VN11", "down_double_click -> open_reframed")
     }
 }
 
@@ -568,7 +566,7 @@ func handleFunctionClick(state: BridgeState) {
         }
 
         state.hasPendingFunctionClick = false
-        openYoutubeFromFunction()
+        tapKey(33, flags: .maskCommand, label: "function_single_click -> command+left_bracket")
     }
 }
 
@@ -582,11 +580,33 @@ func fireAction(_ action: () -> Void, state: BridgeState) {
     action()
 }
 
+func openChrome() {
+    DispatchQueue.global(qos: .userInitiated).async {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = ["-b", "com.google.Chrome"]
+
+        do {
+            try task.run()
+            task.waitUntilExit()
+        } catch {
+            fputs("Failed to open Chrome: \(error)\n", stderr)
+            return
+        }
+
+        guard task.terminationStatus == 0 else {
+            fputs("open Chrome exited status=\(task.terminationStatus)\n", stderr)
+            return
+        }
+        logAction("VN11", "up_double_click -> open_chrome")
+    }
+}
+
 func handleUpGesture(state: BridgeState) {
     if state.hasPendingUpClick {
         state.hasPendingUpClick = false
         state.pendingUpClickToken += 1
-        tapCommandSpace()
+        openChrome()
         return
     }
 
@@ -600,7 +620,7 @@ func handleUpGesture(state: BridgeState) {
         }
 
         state.hasPendingUpClick = false
-        tapControlRightArrow()
+        tapKey(45, flags: .maskCommand, label: "up_single_click -> command+n")
     }
 }
 
@@ -691,17 +711,10 @@ func tryDeleteAroundCursor() -> Bool {
 }
 
 func handleDownGesture(state: BridgeState) {
-    // Cursor-active state: act immediately as a delete, bypassing the desktop/terminal double-click.
-    if downDeleteEnabled && tryDeleteAroundCursor() {
-        state.hasPendingDownClick = false
-        state.pendingDownClickToken += 1
-        return
-    }
-
     if state.hasPendingDownClick {
         state.hasPendingDownClick = false
         state.pendingDownClickToken += 1
-        openNewTerminal()
+        openReframed()
         return
     }
 
@@ -715,7 +728,7 @@ func handleDownGesture(state: BridgeState) {
         }
 
         state.hasPendingDownClick = false
-        tapControlLeftArrow()
+        tapKey(51, label: "backspace")
     }
 }
 
@@ -957,7 +970,7 @@ if let deviceSet = IOHIDManagerCopyDevices(manager) {
 }
 
 let downDeleteStatus = downDeleteEnabled ? "enabled" : "disabled"
-fputs("VN11 bridge is running in HID seize mode. OK -> configurable (Typeless: right control, Codex: control+q), Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Terminal, Down text-delete -> \(downDeleteStatus), Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function single-click -> YouTube, Function double-click -> command+control+return. D02 is not managed by this bridge.\n", stderr)
+fputs("VN11 bridge is running in HID seize mode. OK -> configurable (Typeless: right control, Codex: control+q), Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Reframed recording chooser, Down text-delete -> \(downDeleteStatus), Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function single-click -> YouTube, Function double-click -> command+control+return. D02 is not managed by this bridge.\n", stderr)
 let keepAliveTimer = CFRunLoopTimerCreate(
     kCFAllocatorDefault,
     CFAbsoluteTimeGetCurrent() + 60,
