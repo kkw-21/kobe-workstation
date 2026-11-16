@@ -19,7 +19,11 @@ if [[ -z "$codesign_identity" ]]; then
   codesign_identity="-"
 fi
 
-/usr/bin/swiftc vn11_bridge.swift -o "$runtime_binary"
+# The bridge has top-level code, so it must be the file named main.swift when
+# compiled together with the shared peer link.
+/bin/mkdir -p .build
+/bin/cp vn11_bridge.swift .build/main.swift
+/usr/bin/swiftc .build/main.swift ../shared/peer_link.swift -o "$runtime_binary"
 /usr/bin/swiftc VN11BridgeMenu.swift -o VN11BridgeMenu
 /usr/bin/swiftc vn11_connect.swift -o VN11Connect
 /usr/bin/codesign --force --sign "$codesign_identity" --identifier com.kobe.vn11-bridge-runtime "$script_dir/$runtime_binary"

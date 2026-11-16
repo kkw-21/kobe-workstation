@@ -10,8 +10,8 @@
 // Only button names cross the network, never commands, and every packet is
 // authenticated with a shared secret (HMAC-SHA256) plus a timestamp and nonce.
 //
-// This file has no top-level code and no dependency on the rest of the
-// runtime, so it can be dropped into another bridge unchanged.
+// This file has no top-level code and no dependency on any one bridge, so
+// every input bridge in this repo compiles it in unchanged.
 
 import ApplicationServices
 import CryptoKit
@@ -19,7 +19,7 @@ import Darwin
 import Dispatch
 import Foundation
 
-// MARK: - Configuration (~/.config/echo-remote/peer.conf)
+// MARK: - Configuration (~/.config/kobe-workstation/peer.conf)
 
 struct PeerConfig {
     var role = "off"            // off | sender | receiver
@@ -30,8 +30,8 @@ struct PeerConfig {
     var activity = "cursor"     // cursor | session | hid
 
     static func load() -> PeerConfig {
-        let path = ProcessInfo.processInfo.environment["ECHO_REMOTE_PEER_CONF"]
-            ?? "\(NSHomeDirectory())/.config/echo-remote/peer.conf"
+        let path = ProcessInfo.processInfo.environment["KOBE_WORKSTATION_PEER_CONF"]
+            ?? "\(NSHomeDirectory())/.config/kobe-workstation/peer.conf"
         var config = PeerConfig()
         guard let contents = try? String(contentsOfFile: path, encoding: .utf8) else {
             return config
@@ -70,7 +70,7 @@ func peerLog(_ message: String) {
 /// answers "where is the mouse".
 final class PeerCursorTracker {
     static let shared = PeerCursorTracker()
-    private let queue = DispatchQueue(label: "echo-remote.peer.cursor")
+    private let queue = DispatchQueue(label: "kobe-workstation.peer.cursor")
     private var timer: DispatchSourceTimer?
     private var lastLocation = CGPoint(x: -1, y: -1)
     private var lastMoved = DispatchTime.now()
@@ -171,6 +171,8 @@ final class PeerSender {
     private var socketFD: Int32 = -1
     private var downUntil = Date.distantPast
     private var heldOnPeer = Set<String>()
+    // Presses arrive from the HID run loop and from double-click timers.
+    private let lock = NSLock()
 
     private func openSocket() -> Bool {
         if socketFD >= 0 { return true }
@@ -207,6 +209,8 @@ final class PeerSender {
 
     /// Sends one packet and returns the body of the authenticated reply to it.
     func request(type: String, body: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
         guard !peerConfig.secret.isEmpty, !peerConfig.peerHost.isEmpty else { return nil }
         guard Date() >= downUntil else { return nil }
         guard openSocket() else {
@@ -240,13 +244,20 @@ final class PeerSender {
     func forward(button: String, phase: String) -> Bool {
         guard peerConfig.role == "sender" else { return false }
         if phase == "up" {
-            guard heldOnPeer.remove(button) != nil else { return false }
+            lock.lock()
+            let wasHeld = heldOnPeer.remove(button) != nil
+            lock.unlock()
+            guard wasHeld else { return false }
             _ = request(type: "evt", body: "\(button):up:0")
             return true
         }
         let reply = request(type: "evt", body: "\(button):\(phase):\(peerLocalIdleMs())")
         guard reply == "executed" else { return false }
-        if phase == "down" { heldOnPeer.insert(button) }
+        if phase == "down" {
+            lock.lock()
+            heldOnPeer.insert(button)
+            lock.unlock()
+        }
         return true
     }
 }
@@ -371,13 +382,13 @@ func peerLinkStart(execute: @escaping (_ button: String, _ phase: String) -> Voi
     }
 }
 
-// MARK: - Manual send (EchoRemoteRuntime --peer-send <button> [phase] [idle_ms])
+// MARK: - Manual send (WorkstationPeer send <button> [phase] [idle_ms])
 
 /// Sends one button to the peer without the remote, to test the link. Pass a
 /// large idle_ms to make the peer accept regardless of where the mouse is.
 func peerSendOnce(_ arguments: [String]) -> Never {
     guard peerConfig.role == "sender", let button = arguments.first else {
-        print("usage: --peer-send <button> [tap|down|up] [idle_ms]   (needs role = sender in peer.conf)")
+        print("usage: WorkstationPeer send <button> [tap|down|up] [idle_ms]   (needs role = sender in peer.conf)")
         exit(64)
     }
     let phase = arguments.count > 1 ? arguments[1] : "tap"
@@ -387,7 +398,7 @@ func peerSendOnce(_ arguments: [String]) -> Never {
     exit(reply == nil ? 1 : 0)
 }
 
-// MARK: - Probe (EchoRemoteRuntime --peer-probe)
+// MARK: - Probe (WorkstationPeer probe)
 
 /// Prints the three activity signals once a second, and on a sender also the
 /// peer's answer and which Mac a press would go to right now. Use it to check

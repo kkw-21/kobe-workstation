@@ -10,8 +10,10 @@ appears as a Bluetooth Low Energy HID device and sends consumer/digitizer
 reports that Karabiner does not handle reliably by itself, so the main mapping
 lives in `vn11_bridge.swift`.
 
-This version provides local input mapping. Cross-Mac action routing that follows
-the mouse is planned and is not implemented yet.
+Buttons follow the mouse across two Macs: each press is first offered to the Mac
+the pointer is on (see the repository README and `shared/peer_link.swift`). With
+no `~/.config/kobe-workstation/peer.conf`, the bridge behaves as a purely local
+mapper, exactly as before.
 
 ## Naming And Compatibility
 
@@ -66,8 +68,8 @@ opening the rebuilt app; the runtime is managed separately by launchd.
 ## Build And Install
 
 ```zsh
-git clone git@github.com:kkw-21/lovely-remote.git
-cd lovely-remote
+git clone git@github.com:kkw-21/kobe-workstation.git
+cd kobe-workstation/vn11
 ./build_and_install.sh
 open "$HOME/Applications/Lovely Remote.app"
 ```

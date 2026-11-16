@@ -421,7 +421,7 @@ func fireShutterFocus(state: BridgeState) {
     }
 
     state.lastShutterFire = now
-    focusCodex()
+    dispatch(.shutter)
 }
 
 func openGemini(deviceName: String = "VN11") {
@@ -449,7 +449,7 @@ func fireGemini(state: BridgeState) {
     }
 
     state.lastGeminiFire = now
-    openGemini()
+    dispatch(.zoomIn)
 }
 
 func openClaude(deviceName: String = "VN11") {
@@ -477,7 +477,57 @@ func fireClaude(state: BridgeState) {
     }
 
     state.lastClaudeFire = now
-    openClaude()
+    dispatch(.zoomOut)
+}
+
+// MARK: - Actions
+//
+// Every button resolves to one RemoteAction. dispatch() first offers it to the
+// other Mac (shared/peer_link.swift); if the mouse is there, that Mac runs the
+// same action from this same table and this Mac does nothing.
+
+enum RemoteAction: String {
+    case ok
+    case centerTap = "center_tap"
+    case left
+    case right
+    case rightDouble = "right_double"
+    case up
+    case upDouble = "up_double"
+    case down
+    case downDouble = "down_double"
+    case shutter
+    case zoomIn = "zoom_in"
+    case zoomOut = "zoom_out"
+    case function
+    case functionDouble = "function_double"
+}
+
+func performLocal(_ action: RemoteAction) {
+    switch action {
+    case .ok: fireOkButton()
+    case .centerTap: tapControlQ()
+    case .left: tapCommandW()
+    case .right: tapReturn()
+    case .rightDouble: openSlackChannel()
+    case .up: tapKey(45, flags: .maskCommand, label: "up_single_click -> command+n")
+    case .upDouble: openChrome()
+    case .down: tapKey(51, label: "backspace")
+    case .downDouble: openReframed()
+    case .shutter: focusCodex()
+    case .zoomIn: openGemini()
+    case .zoomOut: openClaude()
+    case .function: tapKey(33, flags: .maskCommand, label: "function_single_click -> command+left_bracket")
+    case .functionDouble: tapCommandControlReturn()
+    }
+}
+
+func dispatch(_ action: RemoteAction) {
+    if peerForward(button: action.rawValue) {
+        logAction("VN11", "\(action.rawValue) -> handled by the other Mac")
+        return
+    }
+    performLocal(action)
 }
 
 func looksLikeOkFrame(x: Int, y: Int, mode: UInt8) -> Bool {
@@ -552,7 +602,7 @@ func handleFunctionClick(state: BridgeState) {
     if state.hasPendingFunctionClick {
         state.hasPendingFunctionClick = false
         state.pendingFunctionClickToken += 1
-        tapCommandControlReturn()
+        dispatch(.functionDouble)
         return
     }
 
@@ -566,7 +616,7 @@ func handleFunctionClick(state: BridgeState) {
         }
 
         state.hasPendingFunctionClick = false
-        tapKey(33, flags: .maskCommand, label: "function_single_click -> command+left_bracket")
+        dispatch(.function)
     }
 }
 
@@ -606,7 +656,7 @@ func handleUpGesture(state: BridgeState) {
     if state.hasPendingUpClick {
         state.hasPendingUpClick = false
         state.pendingUpClickToken += 1
-        openChrome()
+        dispatch(.upDouble)
         return
     }
 
@@ -620,7 +670,7 @@ func handleUpGesture(state: BridgeState) {
         }
 
         state.hasPendingUpClick = false
-        tapKey(45, flags: .maskCommand, label: "up_single_click -> command+n")
+        dispatch(.up)
     }
 }
 
@@ -714,7 +764,7 @@ func handleDownGesture(state: BridgeState) {
     if state.hasPendingDownClick {
         state.hasPendingDownClick = false
         state.pendingDownClickToken += 1
-        openReframed()
+        dispatch(.downDouble)
         return
     }
 
@@ -728,7 +778,7 @@ func handleDownGesture(state: BridgeState) {
         }
 
         state.hasPendingDownClick = false
-        tapKey(51, label: "backspace")
+        dispatch(.down)
     }
 }
 
@@ -736,7 +786,7 @@ func handleRightGesture(state: BridgeState) {
     if state.hasPendingRightClick {
         state.hasPendingRightClick = false
         state.pendingRightClickToken += 1
-        openSlackChannel()
+        dispatch(.rightDouble)
         return
     }
 
@@ -750,7 +800,7 @@ func handleRightGesture(state: BridgeState) {
         }
 
         state.hasPendingRightClick = false
-        tapReturn()
+        dispatch(.right)
     }
 }
 
@@ -796,7 +846,7 @@ func classifyAndFireGesture(state: BridgeState) {
 
     if absDx > 1_000 && absDx > absDy * 2 {
         if dx > 0 {
-            fireAction(tapCommandW, state: state)
+            fireAction({ dispatch(.left) }, state: state)
         } else {
             handleRightGesture(state: state)
         }
@@ -804,7 +854,7 @@ func classifyAndFireGesture(state: BridgeState) {
     }
 
     if absDx < 600 && absDy < 20 {
-        fireAction(tapControlQ, state: state)
+        fireAction({ dispatch(.centerTap) }, state: state)
     }
 }
 
@@ -862,7 +912,7 @@ let callback: IOHIDReportCallback = { context, _, _, _, reportID, report, report
 
     if state.okKeyDown {
         state.okKeyDown = false
-        fireOkButton()
+        dispatch(.ok)
         state.resetGesture()
         return
     }
@@ -923,6 +973,25 @@ let removalCallback: IOHIDDeviceCallback = { _, _, _, device in
     }
     fputs("VN11 device removed/disconnected: \(product). Waiting for reconnect.\n", stderr)
     fflush(stderr)
+}
+
+// MARK: - Peer link (one remote, two Macs)
+
+peerLinkStart { name, _ in
+    guard let action = RemoteAction(rawValue: name) else {
+        fputs("Peer sent unknown button '\(name)'\n", stderr)
+        return
+    }
+    performLocal(action)
+}
+
+// The Mac without the remote runs this same binary as a receiver. It never
+// opens HID, so it needs no Input Monitoring and cannot take the remote away
+// from the Mac it is paired with.
+if peerConfig.role == "receiver" {
+    writeBridgeStatus(mode: "peer-receiver", device: "none", detail: "running actions forwarded by the other Mac")
+    fputs("VN11 bridge is running as a peer receiver (no HID).\n", stderr)
+    dispatchMain()
 }
 
 writeBridgeStatus(mode: "starting", device: "unknown", detail: "initializing IOHID manager")
