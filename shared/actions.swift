@@ -1,0 +1,164 @@
+// Action executor shared by config-driven bridges.
+//
+// An action is one line of text:
+//   key:<combo>    synthetic keystroke, e.g. key:cmd+c
+//   oskey:<combo>  keystroke via System Events (Spaces, Mission Control and
+//                  some other system shortcuts only respond to this)
+//   app:<name>     open or activate an app
+//   url:<address>  open a URL
+//   run:<command>  run a shell command
+//   none           do nothing
+//
+// No top-level code, no dependency on any one bridge.
+
+import ApplicationServices
+import Dispatch
+import Foundation
+
+struct KeyCombo {
+    let keyCode: CGKeyCode
+    let flags: CGEventFlags
+    let osModifiers: [String]
+}
+
+let keyCodeTable: [String: CGKeyCode] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+    "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
+    "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29,
+    "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+    "return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51,
+    "escape": 53, "esc": 53, "forward_delete": 117,
+    "left": 123, "right": 124, "down": 125, "up": 126,
+    "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+    "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+    "f13": 105, "f14": 107, "f15": 113, "f16": 106, "f17": 64, "f18": 79, "f19": 80, "f20": 90,
+    "minus": 27, "equal": 24, "comma": 43, "period": 47, "slash": 44,
+    "semicolon": 41, "quote": 39, "backslash": 42, "grave": 50,
+    "left_bracket": 33, "right_bracket": 30,
+]
+
+func parseKeyCombo(_ text: String) -> KeyCombo? {
+    let parts = text.lowercased().split(separator: "+").map {
+        $0.trimmingCharacters(in: .whitespaces)
+    }
+    var flags: CGEventFlags = []
+    var osModifiers: [String] = []
+    var keyName: String?
+
+    for part in parts {
+        switch part {
+        case "cmd", "command":
+            flags.insert(.maskCommand)
+            osModifiers.append("command down")
+        case "ctrl", "control":
+            flags.insert(.maskControl)
+            osModifiers.append("control down")
+        case "opt", "option", "alt":
+            flags.insert(.maskAlternate)
+            osModifiers.append("option down")
+        case "shift":
+            flags.insert(.maskShift)
+            osModifiers.append("shift down")
+        default:
+            keyName = part
+        }
+    }
+
+    guard let keyName, let keyCode = keyCodeTable[keyName] else { return nil }
+    return KeyCombo(keyCode: keyCode, flags: flags, osModifiers: osModifiers)
+}
+
+func actionLog(_ message: String) {
+    let timestamp = ISO8601DateFormatter().string(from: Date())
+    fputs("\(timestamp) \(message)\n", stderr)
+    fflush(stderr)
+}
+
+private let modifierKeyCodes: [(CGEventFlags, CGKeyCode)] = [
+    (.maskCommand, 55), (.maskControl, 59), (.maskAlternate, 58), (.maskShift, 56),
+]
+
+// Modifiers are pressed as real keys around the main key, the way a person
+// chords them: some apps ignore synthetic events that only carry flags.
+func tapCombo(_ combo: KeyCombo) {
+    guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+    let activeModifiers = modifierKeyCodes.filter { combo.flags.contains($0.0) }
+
+    var accumulated: CGEventFlags = []
+    for (flag, keyCode) in activeModifiers {
+        accumulated.insert(flag)
+        let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
+        down?.flags = accumulated
+        down?.post(tap: .cghidEventTap)
+        usleep(20_000)
+    }
+
+    let keyDown = CGEvent(keyboardEventSource: source, virtualKey: combo.keyCode, keyDown: true)
+    let keyUp = CGEvent(keyboardEventSource: source, virtualKey: combo.keyCode, keyDown: false)
+    keyDown?.flags = combo.flags
+    keyUp?.flags = combo.flags
+    keyDown?.post(tap: .cghidEventTap)
+    usleep(60_000)
+    keyUp?.post(tap: .cghidEventTap)
+
+    for (flag, keyCode) in activeModifiers.reversed() {
+        usleep(20_000)
+        accumulated.remove(flag)
+        let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
+        up?.flags = accumulated
+        up?.post(tap: .cghidEventTap)
+    }
+}
+
+private func runProcess(_ executable: String, _ arguments: [String]) {
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: executable)
+    task.arguments = arguments
+    do {
+        try task.run()
+        task.waitUntilExit()
+    } catch {
+        actionLog("failed to run \(executable): \(error)")
+    }
+}
+
+/// Runs one action line. Returns false when the line cannot be understood.
+@discardableResult
+func runAction(_ action: String, label: String) -> Bool {
+    let lowered = action.lowercased()
+    if lowered.isEmpty || lowered == "none" || lowered == "off" { return true }
+    guard let separator = action.firstIndex(of: ":") else {
+        actionLog("\(label): malformed action '\(action)'")
+        return false
+    }
+    let kind = action[..<separator].lowercased()
+    let value = action[action.index(after: separator)...].trimmingCharacters(in: .whitespaces)
+
+    switch kind {
+    case "key":
+        guard let combo = parseKeyCombo(value) else {
+            actionLog("\(label): unknown key combo '\(value)'")
+            return false
+        }
+        tapCombo(combo)
+    case "oskey":
+        guard let combo = parseKeyCombo(value) else {
+            actionLog("\(label): unknown key combo '\(value)'")
+            return false
+        }
+        let using = combo.osModifiers.isEmpty ? "" : " using {\(combo.osModifiers.joined(separator: ", "))}"
+        runProcess("/usr/bin/osascript", ["-e", "tell application \"System Events\" to key code \(combo.keyCode)\(using)"])
+    case "app":
+        runProcess("/usr/bin/open", ["-a", value])
+    case "url":
+        runProcess("/usr/bin/open", [value])
+    case "run":
+        runProcess("/bin/zsh", ["-c", value])
+    default:
+        actionLog("\(label): unknown action kind '\(kind)'")
+        return false
+    }
+    actionLog("\(label) -> \(action)")
+    return true
+}

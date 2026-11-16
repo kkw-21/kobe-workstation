@@ -47,9 +47,13 @@ Both Macs run the same action table, so a button does the same thing on either.
 |---|---|
 | `shared/peer_link.swift` | The cross-Mac link: config, protocol, sender, receiver, mouse detection. No dependency on any one device. |
 | `shared/peer_tool.swift` | `WorkstationPeer`, a command-line checker for the link. |
+| `shared/actions.swift` | Runs one action line (`key:`, `oskey:`, `app:`, `url:`, `run:`). |
+| `mouse/mouse_bridge.swift` | Mouse bridge: custom mouse buttons that follow the pointer. |
+| `config/mouse.default.conf` | Default button table for the mouse bridge. |
 | `vn11/` | Lovely Remote, the VN11 bridge and menu-bar app, imported with history from `kkw-21/lovely-remote`. See `vn11/README.md` for mappings and recovery. |
 | `setup_receiver.sh` | Installs the receiver on the Mac without the remote. |
 | `setup_sender.sh` | Configures the Mac with the remote and rebuilds its bridge. |
+| `setup_mouse.sh` | Installs the mouse bridge. Run on both Macs. |
 
 ## Setup
 
@@ -72,6 +76,47 @@ On the Mac **with** the remote, using the host name the receiver printed:
 Paste the secret from the receiver's `~/.config/kobe-workstation/peer.conf`
 when asked. This rebuilds the VN11 bridge; if the remote stops responding
 afterwards, re-enable `VN11BridgeRuntime` under Input Monitoring.
+
+## Mouse buttons
+
+Logi Options+ only acts on the Mac the mouse is physically connected to, and it
+runs every custom button's action on that Mac wherever the pointer is. Logitech
+documents this: under Universal Control the second computer behaves as if
+Options+ were not installed, and Flow cannot run alongside Universal Control.
+
+The mouse bridge works around it without replacing Options+:
+
+1. In Options+, each custom button is set to **Keyboard shortcut** and given a
+   placeholder nobody types, such as `ctrl+opt+shift+cmd+1`.
+2. `MouseBridge` swallows the placeholder, then runs the button's real action
+   on whichever Mac has the pointer, over the same peer link as the remote
+   (its own UDP port, 47812).
+
+Pointer speed, SmartShift, scroll settings and battery status stay in Options+.
+Movement, left/right/middle click and scrolling already cross through Universal
+Control and are not touched.
+
+```zsh
+./setup_mouse.sh     # on both Macs, after the receiver/sender setup
+```
+
+Then enable `MouseBridge` under Accessibility on each Mac, and record the
+placeholders in Options+. Buttons and actions live in
+`~/.config/kobe-workstation/mouse.conf`, one copy per Mac:
+
+```
+back = ctrl+opt+shift+cmd+1 -> key:cmd+c
+```
+
+Edits apply within two seconds. Test without the mouse:
+
+```zsh
+./WorkstationPeer --mouse send back
+```
+
+If the mouse is ever connected straight to the second Mac (Easy-Switch), record
+the same placeholders in that Mac's Options+ too; its bridge then runs them
+locally.
 
 ## Checking the link
 
@@ -97,6 +142,8 @@ Logs: `receiver.log` in that folder on the receiver, `vn11_bridge.log` under
 - Not yet verified across two Macs: that the sender's cursor really stays
   still while Universal Control has the pointer on the other Mac. `probe` is
   the test for this.
+- Mouse bridge: the forwarded path is verified on one Mac. Catching the
+  placeholder that Options+ sends has not been tested with a real mouse.
 
 ## Adding another device
 

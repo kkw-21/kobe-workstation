@@ -57,6 +57,12 @@ struct PeerConfig {
 
 let peerConfig = PeerConfig.load()
 
+/// Each bridge talks on its own UDP port: the configured port plus its channel.
+/// Set this before starting the link. 0 = VN11 remote, 1 = mouse buttons.
+nonisolated(unsafe) var peerChannel: UInt16 = 0
+
+var peerPort: UInt16 { peerConfig.port + peerChannel }
+
 func peerLog(_ message: String) {
     let timestamp = ISO8601DateFormatter().string(from: Date())
     fputs("\(timestamp) peer: \(message)\n", stderr)
@@ -180,7 +186,7 @@ final class PeerSender {
         hints.ai_family = AF_UNSPEC
         hints.ai_socktype = SOCK_DGRAM
         var result: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(peerConfig.peerHost, String(peerConfig.port), &hints, &result) == 0, let first = result else {
+        guard getaddrinfo(peerConfig.peerHost, String(peerPort), &hints, &result) == 0, let first = result else {
             return false
         }
         defer { freeaddrinfo(result) }
@@ -288,7 +294,7 @@ final class PeerReceiver {
         var address = sockaddr_in6()
         address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
         address.sin6_family = sa_family_t(AF_INET6)
-        address.sin6_port = peerConfig.port.bigEndian
+        address.sin6_port = peerPort.bigEndian
         address.sin6_addr = in6addr_any
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -373,12 +379,12 @@ func peerLinkStart(execute: @escaping (_ button: String, _ phase: String) -> Voi
         let receiver = PeerReceiver(execute: execute)
         if receiver.start() {
             peerReceiver = receiver
-            peerLog("receiver listening on UDP \(peerConfig.port), activity=\(peerConfig.activity)")
+            peerLog("receiver listening on UDP \(peerPort), activity=\(peerConfig.activity)")
         } else {
-            peerLog("receiver failed to bind UDP \(peerConfig.port): \(String(cString: strerror(errno)))")
+            peerLog("receiver failed to bind UDP \(peerPort): \(String(cString: strerror(errno)))")
         }
     } else {
-        peerLog("sender forwarding to \(peerConfig.peerHost):\(peerConfig.port), activity=\(peerConfig.activity)")
+        peerLog("sender forwarding to \(peerConfig.peerHost):\(peerPort), activity=\(peerConfig.activity)")
     }
 }
 
