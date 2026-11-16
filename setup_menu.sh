@@ -1,0 +1,68 @@
+#!/bin/zsh
+# Run on BOTH Macs, after setup_receiver.sh / setup_sender.sh.
+#
+# Installs the Kobe Workstation menu-bar app: status of the remote link and
+# the mouse bridge, restart/start/stop, button table, logs and settings. The
+# same app adapts to this Mac's role in peer.conf. It starts at login.
+set -euo pipefail
+
+repo_dir="${0:A:h}"
+cd "$repo_dir"
+
+app_dir="$HOME/Applications/Kobe Workstation.app"
+binary="KobeWorkstationMenu"
+label="com.kobe.workstation.menu"
+
+echo "==> Building"
+/bin/mkdir -p .build/menu
+/bin/cp menu/workstation_menu.swift .build/menu/main.swift
+/usr/bin/swiftc .build/menu/main.swift shared/peer_link.swift -o ".build/$binary"
+
+echo "==> Installing $app_dir"
+/bin/mkdir -p "$app_dir/Contents/MacOS"
+/bin/cp ".build/$binary" "$app_dir/Contents/MacOS/$binary"
+/bin/cat > "$app_dir/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>$binary</string>
+  <key>CFBundleIdentifier</key><string>$label</string>
+  <key>CFBundleName</key><string>Kobe Workstation</string>
+  <key>CFBundleDisplayName</key><string>Kobe Workstation</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+PLIST
+/usr/bin/codesign --force --sign - --identifier "$label" "$app_dir"
+
+echo "==> Installing LaunchAgent $label (starts the menu at login)"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+/bin/mkdir -p "$HOME/Library/LaunchAgents"
+# No KeepAlive: Quit in the menu really quits until the next login.
+/bin/cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array><string>$app_dir/Contents/MacOS/$binary</string></array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+PLIST
+domain="gui/$(/usr/bin/id -u)"
+/bin/launchctl bootout "$domain/$label" 2>/dev/null || true
+# bootout returns before the old menu has gone; bootstrap fails until it has.
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  /bin/launchctl bootstrap "$domain" "$plist" 2>/dev/null && break
+  /bin/sleep 0.5
+done
+/bin/launchctl print "$domain/$label" >/dev/null
+
+echo
+echo "Menu installed: look for the display-and-laptop icon in the menu bar."
+echo "A dot on its corner means a bridge is stopped (red) or needs a permission (orange)."

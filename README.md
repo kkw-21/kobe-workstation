@@ -54,6 +54,8 @@ Both Macs run the same action table, so a button does the same thing on either.
 | `setup_receiver.sh` | Installs the receiver on the Mac without the remote. |
 | `setup_sender.sh` | Configures the Mac with the remote and rebuilds its bridge. |
 | `setup_mouse.sh` | Installs the mouse bridge. Run on both Macs. |
+| `menu/workstation_menu.swift` | Kobe Workstation menu-bar app: status and controls for everything above. |
+| `setup_menu.sh` | Installs the menu-bar app. Run on both Macs. |
 
 ## Setup
 
@@ -117,6 +119,34 @@ Edits apply within two seconds. Test without the mouse:
 If the mouse is ever connected straight to the second Mac (Easy-Switch), record
 the same placeholders in that Mac's Options+ too; its bridge then runs them
 locally.
+
+## Menu bar
+
+```zsh
+./setup_menu.sh      # on both Macs
+```
+
+Adds a Kobe Workstation item to the menu bar and starts it at login. The same
+app adapts to the Mac's role in `peer.conf`:
+
+- A status panel with one card per Mac, sender on top. Each card shows the
+  keyboard, mouse and remote on that Mac: which device is connected there or
+  reaches it through Universal Control, whether the mouse bridge is on or
+  lacks its Accessibility grant, and whether the remote bridge or receiver is
+  running. Between the cards: whether the sender reaches the receiver, the
+  round trip, and the last press delivered. The Mac with the pointer is marked.
+- Restart, start and stop for each bridge, and **Restart Everything**.
+- The mouse button table with **Edit Buttons...**, the OK button mode, logs,
+  and shortcuts to the Accessibility settings and the config folder.
+
+The icon is a display with a laptop. A dot on its corner means a bridge is
+stopped (red) or lacks a permission or is restarting (orange).
+
+The two menus tell each other their status over the peer link (UDP 47813, same
+signing as the bridges), so a Mac's card reads "no report" until the menu is
+installed and open on that Mac too. `KobeWorkstationMenu --snapshot out.png`
+draws the panel into a file. Quitting the menu leaves the bridges
+running. On the sender it sits beside the Lovely Remote item, which still works.
 
 ## Checking the link
 

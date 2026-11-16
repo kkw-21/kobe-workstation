@@ -63,6 +63,13 @@ nonisolated(unsafe) var peerChannel: UInt16 = 0
 
 var peerPort: UInt16 { peerConfig.port + peerChannel }
 
+/// Status exchange between the two menu-bar apps (channel 2). The sender's
+/// menu sends a "stat" packet carrying its own status; the receiver's menu
+/// hands that to `peerStatusReceived` and answers with `peerStatusProvider`.
+/// Both are called on the receiver thread. Status text never contains a space.
+nonisolated(unsafe) var peerStatusProvider: (() -> String)?
+nonisolated(unsafe) var peerStatusReceived: ((String) -> Void)?
+
 func peerLog(_ message: String) {
     let timestamp = ISO8601DateFormatter().string(from: Date())
     fputs("\(timestamp) peer: \(message)\n", stderr)
@@ -341,6 +348,9 @@ final class PeerReceiver {
         switch packet.type {
         case "ping":
             return "idle=\(peerLocalIdleMs())"
+        case "stat":
+            peerStatusReceived?(packet.body)
+            return peerStatusProvider?() ?? "-"
         case "evt":
             let fields = packet.body.split(separator: ":").map(String.init)
             guard fields.count == 3, let senderIdleMs = Int(fields[2]) else { return nil }
