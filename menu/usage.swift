@@ -44,7 +44,7 @@ private final class UsageOutput: @unchecked Sendable {
 /// standard input, which then stays open: the tool is stopped once `done`
 /// accepts the output (a server that would otherwise wait for more requests).
 private func usageRun(_ tool: String, _ arguments: [String], environment: [String: String], send: String? = nil,
-                      timeout: TimeInterval, done: (@Sendable (String) -> Bool)? = nil) -> String {
+                      timeout: TimeInterval, withErrors: Bool = false, done: (@Sendable (String) -> Bool)? = nil) -> String {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: tool)
     process.arguments = arguments
@@ -52,7 +52,7 @@ private func usageRun(_ tool: String, _ arguments: [String], environment: [Strin
     process.currentDirectoryURL = URL(fileURLWithPath: installDir)
     let output = Pipe(), input = Pipe()
     process.standardOutput = output
-    process.standardError = FileHandle.nullDevice
+    process.standardError = withErrors ? output : FileHandle.nullDevice
     if send == nil { process.standardInput = FileHandle.nullDevice } else { process.standardInput = input }
     let collected = UsageOutput()
     output.fileHandleForReading.readabilityHandler = { handle in
@@ -173,10 +173,16 @@ private func usageClaude(_ tool: String, directory: String, environment: [String
         return standard ? ["provider": "claude", "error": "Claude Code 没有登录"] : nil
     }
     // --safe-mode: no hooks, MCP servers or plugins start for this; nothing is saved as a session.
-    let answer = usageJSON(usageRun(tool, ["-p", "/usage", "--output-format", "json", "--safe-mode", "--no-session-persistence"],
-                                    environment: environment, timeout: 40))
+    let arguments = ["-p", "/usage", "--output-format", "json", "--safe-mode", "--no-session-persistence"]
+    let answer = usageJSON(usageRun(tool, arguments, environment: environment, timeout: 40))
     let meters = usageClaudeMeters(answer["result"] as? String ?? "")
-    guard !meters.isEmpty else { return ["provider": "claude", "error": "Claude 用量读不出来（\(email)）"] }
+    guard !meters.isEmpty else {
+        // Say why, as far as the tool does: its answer if it gave one, else what it printed (errors included).
+        var said = answer["result"] as? String ?? ""
+        if said.isEmpty { said = usageRun(tool, arguments, environment: environment, timeout: 40, withErrors: true) }
+        let reason = said.split(whereSeparator: \.isNewline).first.map(String.init) ?? "没有输出"
+        return ["provider": "claude", "error": String("Claude 用量读不出来（\(email)）：\(reason)".prefix(80))]
+    }
     return ["provider": "claude", "email": email, "plan": status["planTier"] as? String ?? status["subscriptionType"] as? String ?? "",
             "meters": meters, "readAt": usageStamp(Date())]
 }
