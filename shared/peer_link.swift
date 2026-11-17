@@ -140,6 +140,28 @@ func peerLocalIdleMs() -> Int {
     }
 }
 
+/// The display this Mac's pointer is on, for a sender that wants to know when
+/// the pointer changes display over here.
+func peerPointerDisplay() -> UInt32 {
+    guard let location = CGEvent(source: nil)?.location else { return 0 }
+    var display: CGDirectDisplayID = 0
+    var count: UInt32 = 0
+    CGGetDisplaysWithPoint(location, 1, &display, &count)
+    return count > 0 ? display : 0
+}
+
+/// Reads "idle=<ms>" or "idle=<ms>,display=<id>" from a ping reply.
+func peerParsePointer(_ reply: String) -> (idleMs: Int, display: UInt32?)? {
+    var idleMs: Int?
+    var display: UInt32?
+    for field in reply.split(separator: ",") {
+        if field.hasPrefix("idle=") { idleMs = Int(field.dropFirst(5)) }
+        if field.hasPrefix("display=") { display = UInt32(field.dropFirst(8)) }
+    }
+    guard let idleMs else { return nil }
+    return (idleMs, display)
+}
+
 // MARK: - Wire format
 //
 //   ER1 <type> <unix_ms> <nonce> <body> <hmac_hex>
@@ -397,6 +419,9 @@ final class PeerReceiver {
     private func handle(_ packet: PeerPacket) -> String? {
         switch packet.type {
         case "ping":
+            // Body "display" also asks which display the pointer is on. An
+            // answer never contains a space, so the two are joined by a comma.
+            if packet.body == "display" { return "idle=\(peerLocalIdleMs()),display=\(peerPointerDisplay())" }
             return "idle=\(peerLocalIdleMs())"
         case "stat":
             peerStatusReceived?(packet.body)

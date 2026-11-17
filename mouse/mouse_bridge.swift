@@ -240,7 +240,9 @@ HIDPPManager.shared.start()
 ///
 /// Another display is seen directly. The other Mac is inferred: Universal
 /// Control leaves this Mac's pointer standing still, so when it stops, the
-/// other Mac is asked once whether its pointer is the one moving.
+/// other Mac is asked once whether its pointer is the one moving. While the
+/// pointer is over there, the other Mac is asked a few times a second which
+/// of its displays the pointer is on, since nothing here can see that.
 final class PointerWatcher {
     private let queue = DispatchQueue(label: "kobe-workstation.mouse.pointer")
     private let askQueue = DispatchQueue(label: "kobe-workstation.mouse.pointer.ask")
@@ -251,6 +253,9 @@ final class PointerWatcher {
     private var asked = true          // nothing to ask until the pointer has moved
     private var display: CGDirectDisplayID = 0
     private var onOtherMac = false
+    private var otherDisplay: UInt32?  // the other Mac's display the pointer is on
+    private var polling = false
+    private var ticks = 0
 
     func start() {
         let source = DispatchSource.makeTimerSource(queue: queue)
@@ -278,6 +283,7 @@ final class PointerWatcher {
             let now = displayAt(location)
             if onOtherMac {
                 onOtherMac = false
+                otherDisplay = nil
                 actionLog("pointer: back on this Mac")
                 HIDPPManager.shared.pulse("switch_mac")
             } else if now != display, !first {
@@ -287,14 +293,34 @@ final class PointerWatcher {
             display = now
             return
         }
-        guard peerConfig.role == "sender", !onOtherMac, !asked else { return }
+        guard peerConfig.role == "sender" else { return }
+        if onOtherMac {
+            ticks += 1
+            guard ticks % 3 == 0, !polling else { return }
+            polling = true
+            askQueue.async { [self] in
+                let answer = PeerSender.shared.request(type: "ping", body: "display").flatMap(peerParsePointer)
+                queue.async { [self] in
+                    polling = false
+                    guard onOtherMac, let now = answer?.display, now != 0 else { return }
+                    if let before = otherDisplay, before != now {
+                        actionLog("pointer: moved to another display on the other Mac")
+                        HIDPPManager.shared.pulse("switch_screen")
+                    }
+                    otherDisplay = now
+                }
+            }
+            return
+        }
+        guard !asked else { return }
         let idleMs = Int((DispatchTime.now().uptimeNanoseconds - lastMoved.uptimeNanoseconds) / 1_000_000)
         guard idleMs >= 120 else { return }
         asked = true
         let asking = moves
         askQueue.async { [self] in
-            guard let reply = PeerSender.shared.request(type: "ping", body: "-"), reply.hasPrefix("idle="),
-                  let peerIdleMs = Int(reply.dropFirst(5)), peerIdleMs < 400 else { return }
+            guard let answer = PeerSender.shared.request(type: "ping", body: "display").flatMap(peerParsePointer),
+                  answer.idleMs < 400 else { return }
+            let peerIdleMs = answer.idleMs
             queue.async { [self] in
                 // Ignore the answer if the pointer has moved here since asking,
                 // or if the other Mac's pointer stopped before this one did:
@@ -302,6 +328,7 @@ final class PointerWatcher {
                 let localIdleMs = Int((DispatchTime.now().uptimeNanoseconds - lastMoved.uptimeNanoseconds) / 1_000_000)
                 guard moves == asking, !onOtherMac, peerIdleMs < localIdleMs else { return }
                 onOtherMac = true
+                otherDisplay = answer.display.flatMap { $0 == 0 ? nil : $0 }
                 actionLog("pointer: moved to the other Mac")
                 HIDPPManager.shared.pulse("switch_mac")
             }
