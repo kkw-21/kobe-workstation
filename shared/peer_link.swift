@@ -1,11 +1,19 @@
 // Peer link: lets one remote follow the mouse across two Macs.
 //
-// The remote stays paired with one Mac (the "sender"). On every button press
-// the sender asks the other Mac (the "receiver") a single question over the
-// local network: "my cursor last moved N ms ago - is yours more recent?" If
-// the receiver's cursor moved more recently, the receiver runs the button's
-// action from its own actions.conf and the sender does nothing. Otherwise, or
-// if the receiver does not answer in time, the sender runs the action locally.
+// The remote stays paired with one Mac (the "sender"). Every button press goes
+// to exactly one Mac, and the sender alone decides which, in two steps:
+//
+//   1. Ask. The sender asks the other Mac (the "receiver") how long ago its
+//      cursor last moved. Asking runs nothing. No answer in time, or the
+//      sender's own cursor moved more recently: the sender runs the action
+//      itself and the receiver is never told about the press.
+//   2. Hand over. Otherwise the sender tells the receiver to run the button's
+//      action from its own actions.conf. From this point the sender never
+//      runs the press itself, whatever happens to the confirmation. The order
+//      is repeated a few times under one id, and the receiver runs an id once.
+//
+// So a slow or lost packet can at worst drop a press; it can never make both
+// Macs run it.
 //
 // Only button names cross the network, never commands, and every packet is
 // authenticated with a shared secret (HMAC-SHA256) plus a timestamp and nonce.
@@ -221,7 +229,9 @@ final class PeerSender {
     }
 
     /// Sends one packet and returns the body of the authenticated reply to it.
-    func request(type: String, body: String) -> String? {
+    /// With `attempts` > 1 the identical packet (same nonce) is sent again
+    /// after each timeout; the receiver acts on a nonce only once.
+    func request(type: String, body: String, attempts: Int = 1) -> String? {
         lock.lock()
         defer { lock.unlock() }
         guard !peerConfig.secret.isEmpty, !peerConfig.peerHost.isEmpty else { return nil }
@@ -231,20 +241,18 @@ final class PeerSender {
             return nil
         }
         let (text, nonce) = peerEncode(type: type, body: body)
-        let sent = text.withCString { send(socketFD, $0, strlen($0), 0) }
-        guard sent > 0 else {
-            closeSocket()
-            downUntil = Date().addingTimeInterval(10)
-            return nil
-        }
         var buffer = [UInt8](repeating: 0, count: 1024)
-        // A stale reply to an earlier, timed-out request may arrive first.
-        for _ in 0..<4 {
-            let count = recv(socketFD, &buffer, buffer.count, 0)
-            guard count > 0 else { break }
-            guard let reply = peerDecode(String(decoding: buffer[0..<count], as: UTF8.self)),
-                  reply.type == "ack", reply.body.hasPrefix("\(nonce):") else { continue }
-            return String(reply.body.dropFirst(nonce.count + 1))
+        for _ in 0..<max(1, attempts) {
+            let sent = text.withCString { send(socketFD, $0, strlen($0), 0) }
+            guard sent > 0 else { break }
+            // A stale reply to an earlier, timed-out request may arrive first.
+            for _ in 0..<4 {
+                let count = recv(socketFD, &buffer, buffer.count, 0)
+                guard count > 0 else { break }
+                guard let reply = peerDecode(String(decoding: buffer[0..<count], as: UTF8.self)),
+                      reply.type == "ack", reply.body.hasPrefix("\(nonce):") else { continue }
+                return String(reply.body.dropFirst(nonce.count + 1))
+            }
         }
         // No answer: the peer is asleep, off, or off this network. Skip it for
         // a while so local presses do not pay the timeout every time.
@@ -253,7 +261,8 @@ final class PeerSender {
         return nil
     }
 
-    /// Returns true when the peer ran the action and the caller must not.
+    /// Returns true when the press belongs to the peer and the caller must
+    /// not run it. False means the peer was never told to run it.
     func forward(button: String, phase: String) -> Bool {
         guard peerConfig.role == "sender" else { return false }
         if phase == "up" {
@@ -261,19 +270,37 @@ final class PeerSender {
             let wasHeld = heldOnPeer.remove(button) != nil
             lock.unlock()
             guard wasHeld else { return false }
-            _ = request(type: "evt", body: "\(button):up:0")
+            handOver(button: button, phase: "up")
             return true
         }
-        let reply = request(type: "evt", body: "\(button):\(phase):\(peerLocalIdleMs())")
-        guard reply == "executed" else { return false }
+        // Step 1: ask only. A ping runs nothing on the peer, so falling back
+        // to this Mac after a missing answer cannot double the press.
+        let localIdleMs = peerLocalIdleMs()
+        guard let reply = request(type: "ping", body: "-"), reply.hasPrefix("idle="),
+              let peerIdleMs = Int(reply.dropFirst(5)), peerIdleMs < localIdleMs else {
+            return false
+        }
+        // Step 2: the press now belongs to the peer, confirmed or not.
         if phase == "down" {
             lock.lock()
             heldOnPeer.insert(button)
             lock.unlock()
         }
+        handOver(button: button, phase: phase)
         return true
     }
+
+    private func handOver(button: String, phase: String) {
+        let reply = request(type: "evt", body: "\(button):\(phase):\(peerForcedIdleMs)", attempts: 3)
+        if reply != "executed" {
+            peerLog("\(button) \(phase) handed to the other Mac but not confirmed (\(reply ?? "no answer")); not running it here")
+        }
+    }
 }
+
+/// Idle time a sender puts in a hand-over: it has already decided, so the
+/// receiver's own comparison must always agree.
+let peerForcedIdleMs = Int(Int32.max)
 
 /// Call first in the action path. True means the other Mac handled it.
 func peerForward(button: String, phase: String = "tap") -> Bool {
@@ -284,7 +311,10 @@ func peerForward(button: String, phase: String = "tap") -> Bool {
 
 final class PeerReceiver {
     private let execute: (_ button: String, _ phase: String) -> Void
+    // Answers already given, by nonce. A repeated packet gets the same answer
+    // again and is never acted on twice.
     private var seenNonces: [String] = []
+    private var answers: [String: String] = [:]
     private var heldHere = Set<String>()
 
     init(execute: @escaping (_ button: String, _ phase: String) -> Void) {
@@ -330,11 +360,20 @@ final class PeerReceiver {
             guard let packet = peerDecode(String(decoding: buffer[0..<count], as: UTF8.self)) else {
                 continue
             }
-            guard !seenNonces.contains(packet.nonce) else { continue }
-            seenNonces.append(packet.nonce)
-            if seenNonces.count > 512 { seenNonces.removeFirst(256) }
-
-            guard let answer = handle(packet) else { continue }
+            let answer: String
+            if let earlier = answers[packet.nonce] {
+                answer = earlier
+            } else {
+                guard !seenNonces.contains(packet.nonce) else { continue }
+                seenNonces.append(packet.nonce)
+                if seenNonces.count > 512 {
+                    seenNonces[..<256].forEach { answers[$0] = nil }
+                    seenNonces.removeFirst(256)
+                }
+                guard let fresh = handle(packet) else { continue }
+                answers[packet.nonce] = fresh
+                answer = fresh
+            }
             let reply = peerEncode(type: "ack", body: "\(packet.nonce):\(answer)").text
             _ = withUnsafePointer(to: &from) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { destination in
@@ -409,7 +448,7 @@ func peerSendOnce(_ arguments: [String]) -> Never {
     }
     let phase = arguments.count > 1 ? arguments[1] : "tap"
     let idleMs = arguments.count > 2 ? (Int(arguments[2]) ?? 0) : 0
-    let reply = PeerSender.shared.request(type: "evt", body: "\(button):\(phase):\(idleMs)")
+    let reply = PeerSender.shared.request(type: "evt", body: "\(button):\(phase):\(idleMs)", attempts: 3)
     print(reply ?? "no answer")
     exit(reply == nil ? 1 : 0)
 }

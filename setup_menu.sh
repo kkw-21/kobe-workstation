@@ -37,7 +37,7 @@ echo "==> Installing $app_dir"
 </dict>
 </plist>
 PLIST
-/usr/bin/codesign --force --sign - --identifier "$label" "$app_dir"
+./shared/sign.sh "$label" "$app_dir"
 
 echo "==> Installing LaunchAgent $label (starts the menu at login)"
 plist="$HOME/Library/LaunchAgents/$label.plist"

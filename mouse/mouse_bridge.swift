@@ -1,18 +1,27 @@
 // Mouse bridge: makes a mouse's custom buttons follow the pointer across Macs.
 //
-// Logi Options+ only acts on the Mac the mouse is physically connected to, and
-// it runs every custom button's action on that Mac no matter where Universal
-// Control has the pointer. So Options+ is told to send a placeholder shortcut
-// for each button instead (for example ctrl+opt+shift+cmd+1). This bridge
-// swallows the placeholder and runs the button's real action on whichever Mac
-// has the mouse, using the shared peer link.
+// The bridge reads the extra buttons straight from the mouse (see hidpp.swift)
+// and runs each button's action on whichever Mac has the pointer, using the
+// shared peer link. Logi Options+ is not needed and must not be running: it
+// would act on the same buttons, so the bridge stands down while it is.
 //
-// The same binary runs on every Mac. Each one maps placeholders pressed
-// locally; the Mac with role = sender in peer.conf offers each press to the
-// other Mac first.
+// The same binary runs on every Mac. The Mac the mouse is connected to reads
+// the buttons; with role = sender in peer.conf it hands each press to the
+// other Mac when the pointer is there. Each Mac runs the action from its own
+// mouse.conf, so only button names cross the network.
 //
 // Config: ~/.config/kobe-workstation/mouse.conf
+//   <button> = <action>              back = key:cmd+c
+//   <button>_tap / _up / _down / _left / _right = <action>
+//                                    hold the button and move the mouse
+//   dpi = <number>                   pointer resolution, all mice
+//   dpi.<product id> = <number>      one model, e.g. dpi.b042 = 1900
+//   pulse.swipe = <0-14>             haptic pattern when a swipe is recognised
+//   pulse.other_mac = <0-14>         haptic pattern when the other Mac ran it
+//
+// Still understood, for a Mac that keeps Options+: the older
 //   <button> = <placeholder combo> -> <action>
+// where Options+ sends the placeholder shortcut and the bridge swallows it.
 
 import ApplicationServices
 import Dispatch
@@ -23,24 +32,67 @@ peerChannel = 1
 
 struct MouseButton {
     let name: String
-    let placeholder: KeyCombo
+    let placeholder: KeyCombo?
     let action: String
+}
+
+struct MouseConfig {
+    var buttons: [MouseButton] = []
+    var dpi: [String: Int] = [:]
+    var pulses: [String: UInt8] = [:]
+
+    /// What to ask of the mice: every button named here that a mouse has.
+    var hidppSetup: HIDPPSetup {
+        var setup = HIDPPSetup()
+        setup.dpi = dpi
+        setup.pulses = pulses
+        let known = Set(hidppControlNames.values)
+        for button in buttons {
+            if known.contains(button.name) {
+                setup.plain.insert(button.name)
+            } else if let underscore = button.name.lastIndex(of: "_"),
+                      ["tap", "up", "down", "left", "right"].contains(String(button.name[button.name.index(after: underscore)...])),
+                      known.contains(String(button.name[..<underscore])) {
+                setup.gesture.insert(String(button.name[..<underscore]))
+            }
+        }
+        // A button with swipes reports on release, so it cannot also be plain.
+        setup.plain.subtract(setup.gesture)
+        return setup
+    }
 }
 
 let mouseConfigPath = ProcessInfo.processInfo.environment["KOBE_WORKSTATION_MOUSE_CONF"]
     ?? "\(NSHomeDirectory())/.config/kobe-workstation/mouse.conf"
 let modifierMask: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
 
-func loadMouseButtons() -> [MouseButton] {
-    guard let contents = try? String(contentsOfFile: mouseConfigPath, encoding: .utf8) else { return [] }
-    var buttons: [MouseButton] = []
+func loadMouseConfig() -> MouseConfig {
+    var config = MouseConfig()
+    guard let contents = try? String(contentsOfFile: mouseConfigPath, encoding: .utf8) else { return config }
     for rawLine in contents.split(separator: "\n") {
         let line = rawLine.trimmingCharacters(in: .whitespaces)
         guard !line.isEmpty, !line.hasPrefix("#"), let eq = line.firstIndex(of: "=") else { continue }
         let name = line[..<eq].trimmingCharacters(in: .whitespaces).lowercased()
-        let rest = String(line[line.index(after: eq)...])
+        let rest = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+        if name == "dpi" || name.hasPrefix("dpi.") {
+            guard let value = Int(rest), (200...8000).contains(value) else {
+                actionLog("mouse.conf: '\(name)' needs a number between 200 and 8000")
+                continue
+            }
+            config.dpi[name == "dpi" ? "*" : String(name.dropFirst(4))] = value
+            continue
+        }
+        if name.hasPrefix("pulse.") {
+            guard let pattern = UInt8(rest), pattern <= 14 else {
+                actionLog("mouse.conf: '\(name)' needs a pattern number between 0 and 14")
+                continue
+            }
+            config.pulses[String(name.dropFirst(6))] = pattern
+            continue
+        }
         guard let arrow = rest.range(of: "->") else {
-            actionLog("mouse.conf: '\(name)' needs '<placeholder> -> <action>'")
+            guard !rest.isEmpty else { continue }
+            config.buttons.append(MouseButton(name: name, placeholder: nil, action: rest))
             continue
         }
         let placeholderText = rest[..<arrow.lowerBound].trimmingCharacters(in: .whitespaces)
@@ -49,9 +101,9 @@ func loadMouseButtons() -> [MouseButton] {
             actionLog("mouse.conf: '\(name)' has an unknown placeholder '\(placeholderText)'")
             continue
         }
-        buttons.append(MouseButton(name: name, placeholder: placeholder, action: action))
+        config.buttons.append(MouseButton(name: name, placeholder: placeholder, action: action))
     }
-    return buttons
+    return config
 }
 
 // stateQueue guards the small shared state and is only ever held briefly: the
@@ -60,6 +112,7 @@ func loadMouseButtons() -> [MouseButton] {
 let stateQueue = DispatchQueue(label: "kobe-workstation.mouse.state")
 let workQueue = DispatchQueue(label: "kobe-workstation.mouse.work")
 nonisolated(unsafe) var buttons: [MouseButton] = []
+nonisolated(unsafe) var wantedSetup = HIDPPSetup()
 nonisolated(unsafe) var configModified = Date.distantPast
 nonisolated(unsafe) var pendingByKeyCode: [CGKeyCode: String] = [:]
 nonisolated(unsafe) var lastFired: [String: Date] = [:]
@@ -69,7 +122,9 @@ func reloadConfigIfChanged() {
     let modified = attributes?[.modificationDate] as? Date ?? .distantPast
     guard modified != configModified else { return }
     configModified = modified
-    buttons = loadMouseButtons()
+    let config = loadMouseConfig()
+    buttons = config.buttons
+    wantedSetup = config.hidppSetup
     actionLog("mouse: loaded \(buttons.count) button(s) from \(mouseConfigPath)")
 }
 
@@ -77,12 +132,15 @@ func action(named name: String) -> String? {
     stateQueue.sync { buttons.first { $0.name == name }?.action }
 }
 
-/// The same press can arrive twice (once locally, once from the other Mac) if
-/// Universal Control ever carries a placeholder across by itself.
+/// With placeholders, the same press can arrive twice (once locally, once
+/// from the other Mac) if Universal Control carries a placeholder across by
+/// itself. Buttons read straight from the mouse arrive once, so a quick double
+/// press of those is real and must not be dropped.
 func shouldFire(_ name: String) -> Bool {
     stateQueue.sync {
         let now = Date()
-        if let last = lastFired[name], now.timeIntervalSince(last) < 0.25 { return false }
+        let usesPlaceholders = buttons.contains { $0.placeholder != nil }
+        if usesPlaceholders, let last = lastFired[name], now.timeIntervalSince(last) < 0.25 { return false }
         lastFired[name] = now
         return true
     }
@@ -100,6 +158,7 @@ func performLocal(_ name: String, origin: String) {
 func handleLocalPress(_ name: String) {
     if peerConfig.role == "sender", peerForward(button: name) {
         actionLog("mouse \(name) -> handled by the other Mac")
+        HIDPPManager.shared.pulse("other_mac")
         return
     }
     performLocal(name, origin: "local")
@@ -118,7 +177,7 @@ let tapCallback: CGEventTapCallBack = { _, type, event, _ in
     return stateQueue.sync { () -> Unmanaged<CGEvent>? in
         if type == .keyDown {
             if pendingByKeyCode[keyCode] != nil { return nil }  // auto-repeat
-            guard let button = buttons.first(where: { $0.placeholder.keyCode == keyCode && $0.placeholder.flags == flags }) else {
+            guard let button = buttons.first(where: { $0.placeholder?.keyCode == keyCode && $0.placeholder?.flags == flags }) else {
                 return Unmanaged.passUnretained(event)
             }
             pendingByKeyCode[keyCode] = button.name
@@ -166,18 +225,23 @@ peerLinkStart { name, _ in
     workQueue.async { performLocal(name, origin: "from the other Mac") }
 }
 
+// Buttons read straight from the mouse this Mac is connected to.
+HIDPPManager.shared.setup = { stateQueue.sync { wantedSetup } }
+HIDPPManager.shared.onButton = { name in workQueue.async { handleLocalPress(name) } }
+HIDPPManager.shared.start()
+
+// Accessibility is what lets the bridge press keys for an action, and what the
+// placeholder tap needs. Without it, keep retrying so the grant takes effect
+// by itself, with no restart.
 if startEventTap() {
-    actionLog("mouse: watching for placeholder shortcuts (role=\(peerConfig.role))")
+    actionLog("mouse: ready (role=\(peerConfig.role))")
 } else {
-    // Without Accessibility the tap cannot be created. Presses forwarded by
-    // the other Mac still run; keep retrying so the grant takes effect by
-    // itself, with no restart.
     actionLog("mouse: cannot watch the keyboard yet - enable MouseBridge under Privacy & Security > Accessibility")
     let retryTimer = DispatchSource.makeTimerSource(queue: .main)
     retryTimer.schedule(deadline: .now() + 5, repeating: 5)
     retryTimer.setEventHandler {
         if startEventTap() {
-            actionLog("mouse: watching for placeholder shortcuts (role=\(peerConfig.role))")
+            actionLog("mouse: ready (role=\(peerConfig.role))")
             retryTimer.cancel()
         }
     }

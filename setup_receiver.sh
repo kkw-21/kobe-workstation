@@ -27,7 +27,7 @@ echo "==> Building"
 /bin/cp shared/peer_tool.swift .build/tool/main.swift
 /usr/bin/swiftc .build/vn11/main.swift shared/peer_link.swift -o .build/LovelyRemoteReceiver
 /usr/bin/swiftc .build/tool/main.swift shared/peer_link.swift -o .build/WorkstationPeer
-/usr/bin/codesign --force --sign - --identifier com.kobe.workstation.receiver .build/LovelyRemoteReceiver
+./shared/sign.sh com.kobe.workstation.receiver .build/LovelyRemoteReceiver
 
 echo "==> Installing to $install_dir"
 /bin/mkdir -p "$install_dir" "$config_dir"

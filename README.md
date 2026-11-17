@@ -49,6 +49,7 @@ Both Macs run the same action table, so a button does the same thing on either.
 | `shared/peer_tool.swift` | `WorkstationPeer`, a command-line checker for the link. |
 | `shared/actions.swift` | Runs one action line (`key:`, `oskey:`, `app:`, `url:`, `run:`). |
 | `mouse/mouse_bridge.swift` | Mouse bridge: custom mouse buttons that follow the pointer. |
+| `mouse/hidpp.swift` | Reads a Logitech mouse's extra buttons directly (HID++), without Options+. |
 | `config/mouse.default.conf` | Default button table for the mouse bridge. |
 | `vn11/` | Lovely Remote, the VN11 bridge and menu-bar app, imported with history from `kkw-21/lovely-remote`. See `vn11/README.md` for mappings and recovery. |
 | `setup_receiver.sh` | Installs the receiver on the Mac without the remote. |
@@ -86,94 +87,69 @@ runs every custom button's action on that Mac wherever the pointer is. Logitech
 documents this: under Universal Control the second computer behaves as if
 Options+ were not installed, and Flow cannot run alongside Universal Control.
 
-The mouse bridge works around it without replacing Options+:
+The mouse bridge replaces Options+ for the buttons. It speaks the mouse's own
+protocol (HID++, `mouse/hidpp.swift`): it asks the mouse to report its extra
+buttons instead of handling them itself, then runs each button's action on
+whichever Mac has the pointer, over the same peer link as the remote (its own
+UDP port, 47812).
 
-1. In Options+, each custom button is set to **Keyboard shortcut** and given a
-   placeholder nobody types, such as `ctrl+opt+shift+cmd+1`.
-2. `MouseBridge` swallows the placeholder, then runs the button's real action
-   on whichever Mac has the pointer, over the same peer link as the remote
-   (its own UDP port, 47812).
-
-Pointer speed, SmartShift, scroll settings and battery status stay in Options+.
-Movement, left/right/middle click and scrolling already cross through Universal
-Control and are not touched.
+Options+ must not be running on the Mac the mouse is connected to. It claims
+the same buttons, so while its agent is running the bridge stands down and
+touches nothing; quit Options+ and the bridge takes over within a few seconds.
+Nothing is written into the mouse: after a power cycle with no bridge running,
+the mouse behaves as it does out of the box.
 
 ```zsh
 ./setup_mouse.sh     # on both Macs, after the receiver/sender setup
 ```
 
-Then enable `MouseBridge` under Accessibility on each Mac, and record the
-placeholders in Options+. Buttons and actions live in
-`~/.config/kobe-workstation/mouse.conf`, one copy per Mac:
+Then enable `MouseBridge` under Accessibility on each Mac. Buttons and actions
+live in `~/.config/kobe-workstation/mouse.conf`, one copy per Mac:
 
 ```
-back = ctrl+opt+shift+cmd+1 -> key:cmd+c
+back         = key:cmd+c
+mode_shift   = oskey:cmd+ctrl+shift+4
+middle_tap   = oskey:ctrl+up        # wheel click
+middle_left  = oskey:ctrl+right     # hold the wheel click and move left
+dpi.b042     = 1900                 # pointer resolution for one model
+haptic_tap   = view:desktops        # MX Master 4 thumb panel
+pulse.swipe  = 0                    # haptic tick when a swipe is recognised
 ```
 
-Edits apply within two seconds. Test without the mouse:
+`view:desktops` opens Mission Control and expands the desktops bar on every
+display, so each desktop shows a preview instead of only its name; the same
+press again closes it. `view:windows` and `view:desktop` show the front app's
+windows and the bare desktop. On an MX Master 4 the bridge can also drive the
+haptic motor: `pulse.swipe` and `pulse.other_mac` (a press that ran on the
+other Mac) take a pattern number from 0 to 14.
+
+Button names: `back`, `forward`, `mode_shift` (behind the wheel), `gesture`
+(thumb rest), `middle` (wheel click), `haptic` (MX Master 4 thumb panel). A
+button that is not listed keeps what the mouse does by itself. Edits apply
+within a few seconds. Test without the mouse:
 
 ```zsh
 ./WorkstationPeer --mouse send back
 ```
 
-If the mouse is ever connected straight to the second Mac (Easy-Switch), record
-the same placeholders in that Mac's Options+ too; its bridge then runs them
-locally.
+What leaving Options+ gives up: its smooth scrolling, SmartShift and haptic
+settings screens, the Actions Ring, per-app button profiles and the battery
+readout. Pointer resolution is covered by `dpi` above. Movement, clicks and
+scrolling cross through Universal Control as before.
 
-## Menu bar
-
-```zsh
-./setup_menu.sh      # on both Macs
-```
-
-Adds a Kobe Workstation item to the menu bar and starts it at login. The same
-app adapts to the Mac's role in `peer.conf`:
-
-- A status panel with one card per Mac, sender on top. Each card shows the
-  keyboard, mouse and remote on that Mac: which device is connected there or
-  reaches it through Universal Control, whether the mouse bridge is on or
-  lacks its Accessibility grant, and whether the remote bridge or receiver is
-  running. Between the cards: whether the sender reaches the receiver, the
-  round trip, and the last press delivered. The Mac with the pointer is marked.
-- Restart, start and stop for each bridge, and **Restart Everything**.
-- The mouse button table with **Edit Buttons...**, the OK button mode, logs,
-  and shortcuts to the Accessibility settings and the config folder.
-
-The icon is a display with a laptop. A dot on its corner means a bridge is
-stopped (red) or lacks a permission or is restarting (orange).
-
-The two menus tell each other their status over the peer link (UDP 47813, same
-signing as the bridges), so a Mac's card reads "no report" until the menu is
-installed and open on that Mac too. `KobeWorkstationMenu --snapshot out.png`
-draws the panel into a file. Quitting the menu leaves the bridges
-running. On the sender it sits beside the Lovely Remote item, which still works.
-
-## Checking the link
-
-```zsh
-cd "$HOME/Library/Application Support/KobeWorkstation"
-./WorkstationPeer probe          # once a second: who has the mouse
-./WorkstationPeer send shutter   # one press, as if the remote sent it
-```
-
-`probe` prints three signals for this Mac (`cursor`, `session`, `hid`) and, on
-the sender, the receiver's answer and where a press would go. Move the pointer
-between the Macs while it runs. The signal in use must go quiet on the Mac you
-left; `cursor` is the default. To switch, set `activity =` in `peer.conf` on
-both Macs.
-
-Logs: `receiver.log` in that folder on the receiver, `vn11_bridge.log` under
-`~/Library/Application Support/VN11Bridge` on the sender.
-
-## Status
+Only Bluetooth mice are handled; one behind a Bolt or Unifying receiver is
+ignored. The older table format (`back = <placeholder> -> <action>`, with
+Options+ sending the placeholder shortcut) is still understood.
 
 - Verified on one Mac over the loopback path: accept, decline, wrong secret,
   and unreachable peer.
 - Not yet verified across two Macs: that the sender's cursor really stays
   still while Universal Control has the pointer on the other Mac. `probe` is
   the test for this.
-- Mouse bridge: the forwarded path is verified on one Mac. Catching the
-  placeholder that Options+ sends has not been tested with a real mouse.
+- Mouse bridge: verified on an MX Master 4 SE that the mouse accepts the
+  setup and reports back, forward, mode_shift, gesture and middle to the
+  bridge. Not yet verified: real presses end to end, an MX Master 3S, and
+  the setup surviving the mouse sleeping or reconnecting.
 
 ## Adding another device
 

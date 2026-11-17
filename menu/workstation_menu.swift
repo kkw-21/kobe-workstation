@@ -169,7 +169,7 @@ func gatherLocal() -> MacState {
         state.mouseBridge = isRunning("MouseBridge") ? "ok" : "stopped"
         if state.mouseBridge == "ok" {
             for line in tailLines("\(installDir)/mouse.log") {
-                if line.contains("watching for placeholder") { state.mouseBridge = "ok" }
+                if line.contains("watching for placeholder") || line.contains("mouse: ready") { state.mouseBridge = "ok" }
                 if line.contains("cannot watch the keyboard") { state.mouseBridge = "perm" }
             }
         }
@@ -709,10 +709,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let contents = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
         for rawLine in contents.split(separator: "\n") {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.hasPrefix("#"), let eq = line.firstIndex(of: "="),
-                  let arrow = line.range(of: "->") else { continue }
+            guard !line.hasPrefix("#"), let eq = line.firstIndex(of: "=") else { continue }
             let name = line[..<eq].trimmingCharacters(in: .whitespaces)
-            let action = line[arrow.upperBound...].trimmingCharacters(in: .whitespaces)
+            // "<button> = <action>", or the older "<button> = <placeholder> -> <action>".
+            var action = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            if let arrow = action.range(of: "->") {
+                action = action[arrow.upperBound...].trimmingCharacters(in: .whitespaces)
+            }
             items.append(infoItem("\(name)  ->  \(action)"))
         }
         if items.isEmpty { items.append(infoItem("No buttons configured")) }

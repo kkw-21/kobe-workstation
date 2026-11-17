@@ -1,0 +1,403 @@
+// HID++ 2.0: talks to a Logitech mouse directly, the way Logi Options+ does.
+//
+// A Logitech mouse handles its extra buttons itself unless the computer asks
+// for them. Asking is called "diverting" a control: the mouse then stops doing
+// its built-in thing for that button and reports presses on a vendor channel
+// (HID usage page 0xFF43) instead. Diverting is not stored in the mouse: it is
+// gone after the mouse is switched off or reconnects, so this file re-applies
+// it whenever a mouse shows up and checks it now and then.
+//
+// Only Bluetooth mice are handled (device index 0xFF). A mouse behind a Bolt
+// or Unifying receiver uses another index and is ignored.
+//
+// Options+ diverts the same buttons and would act on them too, so while its
+// agent is running this file leaves every mouse alone.
+//
+// No top-level code. The bridge supplies what it wants through `HIDPPSetup`
+// and receives button names through `onButton`.
+
+import Darwin
+import Foundation
+import IOKit.hid
+
+/// Control IDs (feature 0x1B04) and the names mouse.conf uses for them.
+let hidppControlNames: [UInt16: String] = [
+    0x0052: "middle",       // wheel click
+    0x0053: "back",         // rear side button
+    0x0056: "forward",      // front side button
+    0x00C3: "gesture",      // thumb-rest button
+    0x00C4: "mode_shift",   // button behind the wheel
+    0x01A0: "haptic",       // MX Master 4 haptic thumb panel
+]
+
+/// What the bridge wants from every mouse.
+struct HIDPPSetup: Equatable {
+    /// Buttons that fire `<name>` when pressed.
+    var plain = Set<String>()
+    /// Buttons that fire `<name>_tap`, or `<name>_up/_down/_left/_right` when
+    /// the mouse is moved while they are held.
+    var gesture = Set<String>()
+    /// Pointer resolution to set, by product id (hex, lowercase) or "*".
+    var dpi: [String: Int] = [:]
+    /// Haptic pattern to play for an event ("swipe", "other_mac"), on mice
+    /// that have a haptic motor.
+    var pulses: [String: UInt8] = [:]
+}
+
+func hidppLog(_ message: String) {
+    let timestamp = ISO8601DateFormatter().string(from: Date())
+    fputs("\(timestamp) hid++: \(message)\n", stderr)
+}
+
+func optionsPlusIsRunning() -> Bool {
+    var pids = [pid_t](repeating: 0, count: 8192)
+    let count = proc_listallpids(&pids, Int32(MemoryLayout<pid_t>.size * pids.count))
+    guard count > 0 else { return false }
+    var path = [CChar](repeating: 0, count: 4096)
+    for pid in pids.prefix(Int(count)) where pid > 0 {
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { continue }
+        if String(cString: path).hasSuffix("/logioptionsplus_agent") { return true }
+    }
+    return false
+}
+
+final class HIDPPMouse {
+    let device: IOHIDDevice
+    let name: String
+    let productID: String
+    let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 64)
+
+    var features: [UInt16: UInt8] = [:]
+    var controls = Set<UInt16>()          // divertable controls this mouse has
+    var applied: HIDPPSetup?              // nil = not set up
+    var diverted: [UInt16: Bool] = [:]    // cid -> reports movement too
+    var pressed = Set<UInt16>()
+    var travel: [UInt16: (dx: Int, dy: Int, fired: Bool)] = [:]
+    var lastVerified = Date.distantPast
+
+    // One request waits for one reply at a time.
+    var awaiting: (feature: UInt8, function: UInt8)?
+    var reply: [UInt8]?
+
+    init(device: IOHIDDevice) {
+        self.device = device
+        name = IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? "Logitech mouse"
+        let pid = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int ?? 0
+        productID = String(pid, radix: 16)
+    }
+
+    deinit { buffer.deallocate() }
+}
+
+final class HIDPPManager {
+    static let shared = HIDPPManager()
+
+    /// Called on the HID thread to learn what the bridge wants right now.
+    var setup: () -> HIDPPSetup = { HIDPPSetup() }
+    /// Called on the HID thread with "back", "middle_tap", "middle_left", ...
+    var onButton: (String) -> Void = { _ in }
+
+    private var manager: IOHIDManager?
+    private var runLoop: CFRunLoop?
+    private var mice: [HIDPPMouse] = []
+    private var busy = false
+    private var standingDown = false
+    private let softwareID: UInt8 = 0x0B
+    /// Movement, in sensor counts, that turns a held gesture button into a swipe.
+    private let swipeThreshold = 220
+
+    func start() {
+        let thread = Thread { [self] in run() }
+        thread.name = "kobe-workstation.hidpp"
+        thread.start()
+    }
+
+    private func run() {
+        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        self.manager = manager
+        runLoop = CFRunLoopGetCurrent()
+        // The HID++ channel of a Logitech Bluetooth device.
+        IOHIDManagerSetDeviceMatching(manager, [
+            kIOHIDVendorIDKey: 0x046D,
+            kIOHIDDeviceUsagePageKey: 0xFF43,
+        ] as CFDictionary)
+        IOHIDManagerRegisterDeviceMatchingCallback(manager, { _, _, _, device in
+            HIDPPManager.shared.attached(device)
+        }, nil)
+        IOHIDManagerRegisterDeviceRemovalCallback(manager, { _, _, _, device in
+            HIDPPManager.shared.detached(device)
+        }, nil)
+        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+        let opened = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+        if opened != kIOReturnSuccess {
+            hidppLog("cannot open the HID manager (0x\(String(UInt32(bitPattern: opened), radix: 16))) - enable MouseBridge under Privacy & Security > Input Monitoring")
+        }
+        let timer = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 0.5, 3, 0, 0) { _ in
+            HIDPPManager.shared.tick()
+        }
+        CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, .defaultMode)
+        CFRunLoopRun()
+    }
+
+    // MARK: Devices
+
+    private func attached(_ device: IOHIDDevice) {
+        guard !mice.contains(where: { $0.device === device }) else { return }
+        let mouse = HIDPPMouse(device: device)
+        let opened = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
+        guard opened == kIOReturnSuccess else {
+            hidppLog("\(mouse.name): cannot open (0x\(String(UInt32(bitPattern: opened), radix: 16))) - enable MouseBridge under Privacy & Security > Input Monitoring")
+            return
+        }
+        IOHIDDeviceRegisterInputReportCallback(device, mouse.buffer, 64, { context, _, _, _, reportID, report, length in
+            guard let context else { return }
+            let mouse = Unmanaged<HIDPPMouse>.fromOpaque(context).takeUnretainedValue()
+            var bytes = Array(UnsafeBufferPointer(start: report, count: length))
+            if bytes.first != UInt8(truncatingIfNeeded: reportID) { bytes.insert(UInt8(truncatingIfNeeded: reportID), at: 0) }
+            HIDPPManager.shared.received(bytes, from: mouse)
+        }, Unmanaged.passUnretained(mouse).toOpaque())
+        mice.append(mouse)
+        hidppLog("\(mouse.name) (\(mouse.productID)) connected")
+    }
+
+    private func detached(_ device: IOHIDDevice) {
+        guard let index = mice.firstIndex(where: { $0.device === device }) else { return }
+        hidppLog("\(mice[index].name) disconnected")
+        IOHIDDeviceRegisterInputReportCallback(device, mice[index].buffer, 64, nil, nil)
+        mice.remove(at: index)
+    }
+
+    // MARK: Requests
+
+    /// Sends one HID++ request and waits briefly for its reply (the parameters
+    /// that follow the 4-byte header). Runs the run loop while waiting, so
+    /// button events keep flowing.
+    private func call(_ mouse: HIDPPMouse, _ feature: UInt8, _ function: UInt8, _ params: [UInt8] = []) -> [UInt8]? {
+        mouse.awaiting = (feature, (function << 4) | softwareID)
+        mouse.reply = nil
+        defer { mouse.awaiting = nil }
+        guard send(mouse, feature, function, params) else { return nil }
+        let deadline = Date().addingTimeInterval(0.6)
+        while mouse.reply == nil, Date() < deadline {
+            CFRunLoopRunInMode(.defaultMode, 0.02, true)
+        }
+        guard let reply = mouse.reply, reply.count > 4 else { return nil }
+        return Array(reply.dropFirst(4))
+    }
+
+    /// Sends one request without waiting for the reply.
+    @discardableResult
+    private func send(_ mouse: HIDPPMouse, _ feature: UInt8, _ function: UInt8, _ params: [UInt8] = []) -> Bool {
+        var out = [UInt8](repeating: 0, count: 20)
+        out[0] = 0x11
+        out[1] = 0xFF
+        out[2] = feature
+        out[3] = (function << 4) | softwareID
+        for (offset, value) in params.prefix(16).enumerated() { out[4 + offset] = value }
+        return IOHIDDeviceSetReport(mouse.device, kIOHIDReportTypeOutput, 0x11, out, out.count) == kIOReturnSuccess
+    }
+
+    // MARK: Haptics
+
+    /// Plays the pattern configured for `event`, if any. Safe from any thread.
+    func pulse(_ event: String) {
+        guard let runLoop else { return }
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) { [self] in play(event) }
+        CFRunLoopWakeUp(runLoop)
+    }
+
+    private func play(_ event: String) {
+        for mouse in mice {
+            guard let pattern = mouse.applied?.pulses[event], let haptic = mouse.features[0x19B0] else { continue }
+            send(mouse, haptic, 4, [pattern])
+        }
+    }
+
+    private func received(_ bytes: [UInt8], from mouse: HIDPPMouse) {
+        guard bytes.count >= 8, bytes[0] == 0x11 else { return }
+        if let awaiting = mouse.awaiting {
+            if bytes[2] == awaiting.feature, bytes[3] == awaiting.function {
+                mouse.reply = bytes
+                return
+            }
+            // Error reply: 11 ff ff <feature> <function> <code>
+            if bytes[2] == 0xFF, bytes[3] == awaiting.feature, bytes[4] == awaiting.function {
+                mouse.reply = []
+                return
+            }
+        }
+        guard bytes[3] & 0x0F == 0 else { return }   // someone else's reply
+        let event = bytes[3] >> 4
+        if let reprog = mouse.features[0x1B04], bytes[2] == reprog {
+            guard mouse.applied != nil, !standingDown else { return }
+            if event == 0 {
+                var now = Set<UInt16>()
+                for offset in stride(from: 4, to: 12, by: 2) {
+                    let cid = UInt16(bytes[offset]) << 8 | UInt16(bytes[offset + 1])
+                    if cid != 0 { now.insert(cid) }
+                }
+                buttons(now, on: mouse)
+            } else if event == 1 {
+                let dx = Int(Int16(bitPattern: UInt16(bytes[4]) << 8 | UInt16(bytes[5])))
+                let dy = Int(Int16(bitPattern: UInt16(bytes[6]) << 8 | UInt16(bytes[7])))
+                moved(dx, dy, on: mouse)
+            }
+        } else if let status = mouse.features[0x1D4B], bytes[2] == status {
+            // The mouse just reconnected and has forgotten its diversions.
+            mouse.applied = nil
+        }
+    }
+
+    // MARK: Buttons
+
+    private func buttons(_ now: Set<UInt16>, on mouse: HIDPPMouse) {
+        for cid in now.subtracting(mouse.pressed) {
+            guard let name = hidppControlNames[cid], let movement = mouse.diverted[cid] else { continue }
+            if movement {
+                mouse.travel[cid] = (0, 0, false)
+            } else {
+                onButton(name)
+            }
+        }
+        for cid in mouse.pressed.subtracting(now) {
+            guard let name = hidppControlNames[cid], let travel = mouse.travel.removeValue(forKey: cid) else { continue }
+            if !travel.fired { onButton("\(name)_tap") }
+        }
+        mouse.pressed = now
+    }
+
+    private func moved(_ dx: Int, _ dy: Int, on mouse: HIDPPMouse) {
+        for (cid, var travel) in mouse.travel where !travel.fired {
+            travel.dx += dx
+            travel.dy += dy
+            if max(abs(travel.dx), abs(travel.dy)) >= swipeThreshold, let name = hidppControlNames[cid] {
+                travel.fired = true
+                play("swipe")
+                let direction = abs(travel.dx) > abs(travel.dy)
+                    ? (travel.dx > 0 ? "right" : "left")
+                    : (travel.dy > 0 ? "down" : "up")
+                onButton("\(name)_\(direction)")
+            }
+            mouse.travel[cid] = travel
+        }
+    }
+
+    // MARK: Setup
+
+    private func tick() {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+
+        let optionsPlus = optionsPlusIsRunning()
+        if optionsPlus != standingDown {
+            standingDown = optionsPlus
+            if optionsPlus {
+                hidppLog("Logi Options+ is running: leaving the mouse buttons to it")
+                for mouse in mice {
+                    mouse.applied = nil
+                    mouse.pressed = []
+                    mouse.travel = [:]
+                }
+            } else {
+                hidppLog("Logi Options+ is not running: reading the mouse buttons directly")
+            }
+        }
+        guard !standingDown else { return }
+
+        let wanted = setup()
+        for mouse in mice {
+            if mouse.applied != wanted {
+                configure(mouse, wanted)
+            } else if Date().timeIntervalSince(mouse.lastVerified) > 20 {
+                verify(mouse)
+            }
+        }
+    }
+
+    private func featureIndex(_ mouse: HIDPPMouse, _ feature: UInt16) -> UInt8? {
+        if let known = mouse.features[feature] { return known }
+        guard let reply = call(mouse, 0x00, 0, [UInt8(feature >> 8), UInt8(feature & 0xFF)]), reply[0] != 0 else {
+            return nil
+        }
+        mouse.features[feature] = reply[0]
+        return reply[0]
+    }
+
+    private func configure(_ mouse: HIDPPMouse, _ wanted: HIDPPSetup) {
+        guard let reprog = featureIndex(mouse, 0x1B04) else {
+            hidppLog("\(mouse.name): no answer yet")
+            return
+        }
+        _ = featureIndex(mouse, 0x1D4B)
+        _ = featureIndex(mouse, 0x19B0)
+
+        if mouse.controls.isEmpty, let count = call(mouse, reprog, 0) {
+            for index in 0..<count[0] {
+                guard let info = call(mouse, reprog, 1, [index]) else { continue }
+                let cid = UInt16(info[0]) << 8 | UInt16(info[1])
+                if info[4] & 0x20 != 0, info[4] & 0x80 == 0 { mouse.controls.insert(cid) }   // divertable, not virtual
+            }
+            let unnamed = mouse.controls.filter { hidppControlNames[$0] == nil }.map { String($0, radix: 16) }
+            let named = mouse.controls.compactMap { hidppControlNames[$0] }.sorted().joined(separator: " ")
+            hidppLog("\(mouse.name): buttons available: \(named)" + (unnamed.isEmpty ? "" : " (unnamed: \(unnamed.joined(separator: " ")))"))
+        }
+
+        // Divert what the config names; hand everything else back to the mouse.
+        var diverted: [UInt16: Bool] = [:]
+        var complete = true
+        for cid in mouse.controls.sorted() {
+            guard let name = hidppControlNames[cid] else { continue }
+            let movement = wanted.gesture.contains(name)
+            let divert = movement || wanted.plain.contains(name)
+            // bit0 divert, bit1 "divert is set", bit4 movement, bit5 "movement is set"
+            let flags: UInt8 = 0x22 | (divert ? 0x01 : 0) | (movement ? 0x10 : 0)
+            if call(mouse, reprog, 3, [UInt8(cid >> 8), UInt8(cid & 0xFF), flags, 0, 0]) == nil { complete = false }
+            if divert { diverted[cid] = movement }
+        }
+        guard complete else {
+            hidppLog("\(mouse.name): setup incomplete, will retry")
+            return
+        }
+        mouse.diverted = diverted
+        mouse.pressed = []
+        mouse.travel = [:]
+
+        // Options+ takes the wheels over for its own scrolling. Give them back
+        // to macOS in case it was stopped without doing so.
+        if let wheel = featureIndex(mouse, 0x2121), let mode = call(mouse, wheel, 1), mode[0] & 0x01 != 0 {
+            _ = call(mouse, wheel, 2, [mode[0] & ~0x01])
+            hidppLog("\(mouse.name): wheel handed back to macOS")
+        }
+        if let thumb = featureIndex(mouse, 0x2150), let status = call(mouse, thumb, 1), status[0] & 0x01 != 0 {
+            _ = call(mouse, thumb, 2, [0x00, status[1] & 0x01])
+            hidppLog("\(mouse.name): thumb wheel handed back to macOS")
+        }
+
+        var dpiNote = ""
+        if let sensor = featureIndex(mouse, 0x2201) {
+            if let dpi = wanted.dpi[mouse.productID] ?? wanted.dpi["*"] {
+                _ = call(mouse, sensor, 3, [0, UInt8((dpi >> 8) & 0xFF), UInt8(dpi & 0xFF)])
+            }
+            if let current = call(mouse, sensor, 2, [0]) {
+                dpiNote = ", pointer \(Int(current[1]) << 8 | Int(current[2])) dpi"
+            }
+        }
+
+        mouse.applied = wanted
+        mouse.lastVerified = Date()
+        let list = diverted.keys.sorted().compactMap { hidppControlNames[$0] }.joined(separator: " ")
+        hidppLog("\(mouse.name): reading \(list.isEmpty ? "no buttons" : list)\(dpiNote)")
+    }
+
+    /// The mouse forgets its diversions when it sleeps or reconnects.
+    private func verify(_ mouse: HIDPPMouse) {
+        mouse.lastVerified = Date()
+        guard let reprog = mouse.features[0x1B04], let cid = mouse.diverted.keys.sorted().first else { return }
+        guard let report = call(mouse, reprog, 2, [UInt8(cid >> 8), UInt8(cid & 0xFF)]) else { return }
+        if report[2] & 0x01 == 0 {
+            hidppLog("\(mouse.name): buttons were reset, setting up again")
+            mouse.applied = nil
+        }
+    }
+}
