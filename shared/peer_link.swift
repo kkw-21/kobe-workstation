@@ -36,6 +36,7 @@ struct PeerConfig {
     var secret = ""
     var timeoutMs = 250         // sender waits this long for the receiver
     var activity = "cursor"     // cursor | session | hid
+    var boardURL = "http://127.0.0.1:4317"   // sender only: the TRMNL board, see menu/desk.swift
 
     static func load() -> PeerConfig {
         let path = ProcessInfo.processInfo.environment["KOBE_WORKSTATION_PEER_CONF"]
@@ -56,6 +57,7 @@ struct PeerConfig {
             case "secret": config.secret = value
             case "timeout_ms": config.timeoutMs = Int(value) ?? config.timeoutMs
             case "activity": config.activity = value.lowercased()
+            case "board_url": config.boardURL = value
             default: break
             }
         }
@@ -77,6 +79,14 @@ var peerPort: UInt16 { peerConfig.port + peerChannel }
 /// Both are called on the receiver thread. Status text never contains a space.
 nonisolated(unsafe) var peerStatusProvider: (() -> String)?
 nonisolated(unsafe) var peerStatusReceived: ((String) -> Void)?
+
+/// Answers a "desk" request with this Mac's displays and desktops (see
+/// menu/desk.swift). A bridge that sets no provider does not answer.
+nonisolated(unsafe) var peerDeskProvider: (() -> String)?
+
+/// Largest packet read. A desk answer is a few kilobytes; everything else is
+/// far smaller.
+let peerMaxPacket = 16384
 
 func peerLog(_ message: String) {
     let timestamp = ISO8601DateFormatter().string(from: Date())
@@ -267,7 +277,7 @@ final class PeerSender {
             return nil
         }
         let (text, nonce) = peerEncode(type: type, body: body)
-        var buffer = [UInt8](repeating: 0, count: 1024)
+        var buffer = [UInt8](repeating: 0, count: peerMaxPacket)
         for _ in 0..<max(1, attempts) {
             let sent = text.withCString { send(socketFD, $0, strlen($0), 0) }
             guard sent > 0 else { break }
@@ -380,7 +390,7 @@ final class PeerReceiver {
     }
 
     private func loop(_ fd: Int32) {
-        var buffer = [UInt8](repeating: 0, count: 1024)
+        var buffer = [UInt8](repeating: 0, count: peerMaxPacket)
         while true {
             var from = sockaddr_storage()
             var fromLength = socklen_t(MemoryLayout<sockaddr_storage>.size)
@@ -426,6 +436,8 @@ final class PeerReceiver {
         case "stat":
             peerStatusReceived?(packet.body)
             return peerStatusProvider?() ?? "-"
+        case "desk":
+            return peerDeskProvider?()
         case "evt":
             let fields = packet.body.split(separator: ":").map(String.init)
             guard fields.count == 3, let senderIdleMs = Int(fields[2]) else { return nil }

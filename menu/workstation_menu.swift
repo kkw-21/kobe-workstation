@@ -80,12 +80,13 @@ struct MacState {
     var remote = "stopped"      // sender: ok | nodevice | stopped; receiver: ok | stopped
     var idleMs = 0              // how long ago this Mac's pointer moved
     var lastPress = ""          // receiver: last press that arrived
+    var version = ""            // commit this install was built from; a menu that sends one also answers "desk"
 
     private static let allowed = CharacterSet.alphanumerics
 
     var encoded: String {
         let fields = [("n", name), ("r", role), ("k", keyboard), ("m", mouse), ("b", mouseBridge),
-                      ("v", remote), ("i", String(idleMs)), ("l", lastPress)]
+                      ("v", remote), ("i", String(idleMs)), ("l", lastPress), ("ver", String(version.prefix(12)))]
         return fields.map { "\($0)=\($1.addingPercentEncoding(withAllowedCharacters: MacState.allowed) ?? "")" }
             .joined(separator: "&")
     }
@@ -108,6 +109,7 @@ struct MacState {
         remote = values["v"] ?? "stopped"
         idleMs = Int(values["i"] ?? "") ?? 0
         lastPress = values["l"] ?? ""
+        version = values["ver"] ?? ""
     }
 }
 
@@ -164,6 +166,7 @@ func gatherLocal() -> MacState {
     state.role = role
     (state.keyboard, state.mouse) = externalDevices()
     state.idleMs = PeerCursorTracker.shared.idleMs
+    state.version = installedVersion()
 
     if FileManager.default.fileExists(atPath: "\(launchAgentsDir)/\(mouseLabel).plist") {
         state.mouseBridge = isRunning("MouseBridge") ? "ok" : "stopped"
@@ -589,6 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             peerReport = (text, Date())
             exchangeLock.unlock()
         }
+        peerDeskProvider = { deskEncoded() }
         peerLinkStart { _, _ in }
         panelItem.view = panel
         menu.delegate = self
@@ -602,8 +606,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refresh() {
+        deskRefresh()
         workQueue.async { [weak self] in
             let fresh = gatherStatus()
+            if isSender { deskReport(askPeer: fresh.peer?.version.isEmpty == false) }
             DispatchQueue.main.async {
                 self?.status = fresh
                 self?.render()

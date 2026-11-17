@@ -16,7 +16,7 @@ label="com.kobe.workstation.menu"
 echo "==> Building"
 /bin/mkdir -p .build/menu
 /bin/cp menu/workstation_menu.swift .build/menu/main.swift
-/usr/bin/swiftc .build/menu/main.swift shared/peer_link.swift -o ".build/$binary"
+/usr/bin/swiftc .build/menu/main.swift menu/desk.swift shared/peer_link.swift -o ".build/$binary"
 
 echo "==> Installing $app_dir"
 /bin/mkdir -p "$app_dir/Contents/MacOS"
@@ -34,6 +34,7 @@ echo "==> Installing $app_dir"
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSUIElement</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>
 </plist>
 PLIST

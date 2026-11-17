@@ -3,6 +3,9 @@
 # runs, then says whether a privacy grant has to be given again.
 #
 #   cd ~/kobe-workstation && git pull --ff-only && ./update.sh
+#
+# After the first run this happens by itself: see autoupdate.sh, which calls
+# this script, with --menu-only when only the menu app changed.
 set -euo pipefail
 
 repo_dir="${0:A:h}"
@@ -37,16 +40,32 @@ watched=("$install_dir/MouseBridge")
 typeset -A before
 for binary in $watched; do before[$binary]="$(grant_key "$binary")"; done
 
+# The commit being installed. The menu reports it to the other Mac and to the
+# board; autoupdate.sh compares it with the checkout. Local edits are marked,
+# so that committing them counts as a new version.
+version="$(/usr/bin/git rev-parse HEAD 2>/dev/null || echo unknown)"
+[[ -z "$(/usr/bin/git status --porcelain --untracked-files=no 2>/dev/null)" ]] || version="$version+edits"
+
+if [[ "${1:-}" == "--menu-only" ]]; then
+  echo "$version" > "$install_dir/version"
+  ./setup_menu.sh
+  ./setup_update.sh
+  echo "================ Menu updated ($role, ${version:0:7}) ================"
+  exit 0
+fi
+
 case "$role" in
   receiver) ./setup_receiver.sh ;;
   sender)   ./vn11/build_and_install.sh ;;
   *) echo "error: role in $peer_conf is '$role', expected sender or receiver"; exit 1 ;;
 esac
 ./setup_mouse.sh
+echo "$version" > "$install_dir/version"
 ./setup_menu.sh
+./setup_update.sh
 
 echo
-echo "================ Update finished ($role) ================"
+echo "================ Update finished ($role, ${version:0:7}) ================"
 regrant=()
 adhoc=0
 for binary in $watched; do

@@ -57,6 +57,10 @@ Both Macs run the same action table, so a button does the same thing on either.
 | `setup_mouse.sh` | Installs the mouse bridge. Run on both Macs. |
 | `menu/workstation_menu.swift` | Kobe Workstation menu-bar app: status and controls for everything above. |
 | `setup_menu.sh` | Installs the menu-bar app. Run on both Macs. |
+| `menu/desk.swift` | Reads this Mac's displays and Mission Control desktops and reports both Macs' to the TRMNL board. |
+| `update.sh` | Rebuilds and restarts everything this Mac runs. |
+| `autoupdate.sh`, `setup_update.sh` | Keeps each Mac at the newest commit by itself. |
+| `test/` | `desk_link.sh` and `autoupdate.sh`: checks that run on one Mac without touching the installed bridges. |
 
 ## Setup
 
@@ -79,6 +83,61 @@ On the Mac **with** the remote, using the host name the receiver printed:
 Paste the secret from the receiver's `~/.config/kobe-workstation/peer.conf`
 when asked. This rebuilds the VN11 bridge; if the remote stops responding
 afterwards, re-enable `VN11BridgeRuntime` under Input Monitoring.
+
+## Updating
+
+After the first manual update, both Macs keep themselves current. Every five
+minutes (and at login) `autoupdate.sh` fetches `origin/main`, fast-forwards the
+checkout, and rebuilds what changed. So the way to update the other Mac is to
+push:
+
+```zsh
+git push          # the other Mac installs it within five minutes
+```
+
+The commit each Mac runs shows in `menu.status` (`ver=`) and, per Mac, on the
+TRMNL board's control panel. What the updater did is in
+`~/Library/Application Support/KobeWorkstation/update.log`, and it posts a
+notification when it updates, fails, or holds an update.
+
+Rules it follows:
+
+- A checkout with uncommitted edits is left alone: no pull, no rebuild.
+- Changes confined to the menu app (`menu/`, `setup_menu.sh`) rebuild only the
+  menu, which holds no privacy grant.
+- Any other change rebuilds everything, but only on a Mac that signs with a
+  real identity. A Mac without a signing certificate builds ad-hoc, and an
+  ad-hoc build loses its Accessibility grant on every rebuild; there the update
+  is **held** until someone runs it by hand and renews the grant:
+
+  ```zsh
+  cd ~/kobe-workstation && git pull --ff-only && ./update.sh
+  ```
+
+  Installing the same Developer ID certificate on that Mac removes the hold for
+  good.
+- A commit that fails to build is tried once; the next commit is tried again.
+
+To update by hand at any time, run the same line as above. To stop automatic
+updates on a Mac: `launchctl bootout gui/$UID/com.kobe.workstation.update`.
+
+## TRMNL board
+
+The [TRMNL board](https://github.com/kkw-21/trmnl-board) (an e-ink dashboard
+with a web control panel) shows every display and Mission Control desktop of
+both Macs. This repo feeds it:
+
+- Each menu app reads its own Mac every three seconds (`menu/desk.swift`).
+- The sender's menu asks the receiver's for its reading over the peer link (a
+  `desk` request on the menus' channel, authenticated like everything else).
+- The sender's menu posts both readings to the board, which runs on the sender
+  Mac, at `http://127.0.0.1:4317/api/board/machine`. Set `board_url` in
+  `peer.conf` if the board listens elsewhere.
+
+Nothing is configured on the receiver, and the board is not reachable from the
+network for this. If the board is not running, the posts fail quietly. Quitting
+the menu app stops the reports; the board then shows the last reading as
+offline.
 
 ## Mouse buttons
 

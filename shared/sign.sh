@@ -9,10 +9,11 @@
 # Uses KOBE_WORKSTATION_CODESIGN_IDENTITY if set, else the first "Apple
 # Development" or "Developer ID Application" identity in the keychain, else
 # falls back to ad-hoc (the grant must then be renewed after each rebuild).
+#
+# shared/sign.sh --identity  prints the identity that would be used, or nothing
+# when there is none (ad-hoc).
 set -euo pipefail
 
-identifier="$1"
-target="$2"
 identity="${KOBE_WORKSTATION_CODESIGN_IDENTITY:-}"
 
 for kind in "Apple Development:" "Developer ID Application:"; do
@@ -20,6 +21,13 @@ for kind in "Apple Development:" "Developer ID Application:"; do
   identity="$(/usr/bin/security find-identity -v -p codesigning 2>/dev/null \
     | /usr/bin/awk -F\" -v kind="$kind" 'index($2, kind) == 1 { print $2; exit }')"
 done
+
+if [[ "${1:-}" == "--identity" ]]; then
+  echo "$identity"
+  exit 0
+fi
+identifier="$1"
+target="$2"
 
 if [[ -z "$identity" ]]; then
   identity="-"
