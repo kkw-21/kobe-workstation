@@ -57,7 +57,9 @@ for binary in $watched; do
   else
     echo "  ${binary:t}: signed by $after"
   fi
-  [[ "$after" != "${before[$binary]}" ]] && regrant+=("$binary")
+  # An ad-hoc build is listed every time: an earlier rebuild may already have
+  # cost it the grant, and there is no way to ask macOS from here.
+  if [[ "$after" != "${before[$binary]}" || "$after" == adhoc* ]]; then regrant+=("$binary"); fi
 done
 
 if (( adhoc )); then
@@ -70,7 +72,7 @@ fi
 
 if (( ${#regrant} )); then
   echo
-  echo "Accessibility has to be granted again for:"
+  echo "Accessibility has to be checked, and granted again if it is off, for:"
   for binary in $regrant; do echo "    $binary"; done
   echo "System Settings and Finder are opening. In the Accessibility list, remove"
   echo "the old entry of each one (select it, click -), then drag the file in from"

@@ -69,10 +69,7 @@ plist="$HOME/Library/LaunchAgents/$label.plist"
 </dict>
 </plist>
 PLIST
-domain="gui/$(/usr/bin/id -u)"
-/bin/launchctl bootout "$domain/$label" 2>/dev/null || true
-/bin/launchctl bootstrap "$domain" "$plist"
-/bin/launchctl kickstart -k "$domain/$label"
+./shared/restart_agent.sh "$label" "$plist"
 
 echo
 echo "Receiver installed and running. This Mac is: $host_name"
