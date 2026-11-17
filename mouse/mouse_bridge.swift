@@ -296,8 +296,11 @@ final class PointerWatcher {
             guard let reply = PeerSender.shared.request(type: "ping", body: "-"), reply.hasPrefix("idle="),
                   let peerIdleMs = Int(reply.dropFirst(5)), peerIdleMs < 400 else { return }
             queue.async { [self] in
-                // Ignore the answer if the pointer has moved here since asking.
-                guard moves == asking, !onOtherMac else { return }
+                // Ignore the answer if the pointer has moved here since asking,
+                // or if the other Mac's pointer stopped before this one did:
+                // that is the pointer having just come back, not having left.
+                let localIdleMs = Int((DispatchTime.now().uptimeNanoseconds - lastMoved.uptimeNanoseconds) / 1_000_000)
+                guard moves == asking, !onOtherMac, peerIdleMs < localIdleMs else { return }
                 onOtherMac = true
                 actionLog("pointer: moved to the other Mac")
                 HIDPPManager.shared.pulse("switch_mac")
