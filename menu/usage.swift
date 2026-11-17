@@ -172,19 +172,24 @@ private func usageClaude(_ tool: String, directory: String, environment: [String
     guard status["loggedIn"] as? Bool == true, let email = status["email"] as? String, !email.isEmpty else {
         return standard ? ["provider": "claude", "error": "Claude Code 没有登录"] : nil
     }
-    // --safe-mode: no hooks, MCP servers or plugins start for this; nothing is saved as a session.
-    let arguments = ["-p", "/usage", "--output-format", "json", "--safe-mode", "--no-session-persistence"]
-    let answer = usageJSON(usageRun(tool, arguments, environment: environment, timeout: 40))
-    let meters = usageClaudeMeters(answer["result"] as? String ?? "")
-    guard !meters.isEmpty else {
-        // Say why, as far as the tool does: its answer if it gave one, else what it printed (errors included).
-        var said = answer["result"] as? String ?? ""
-        if said.isEmpty { said = usageRun(tool, arguments, environment: environment, timeout: 40, withErrors: true) }
-        let reason = said.split(whereSeparator: \.isNewline).first.map(String.init) ?? "没有输出"
-        return ["provider": "claude", "error": String("Claude 用量读不出来（\(email)）：\(reason)".prefix(80))]
+    // Nothing may start for this (hooks, MCP servers, plugins) and nothing is saved as a session. --safe-mode says
+    // so in one word; a Claude Code too old to know it gets the older switches.
+    let base = ["-p", "/usage", "--output-format", "json", "--no-session-persistence"]
+    var said = ""
+    for quiet in [["--safe-mode"], ["--strict-mcp-config", "--settings", #"{"disableAllHooks":true}"#]] {
+        let answer = usageJSON(usageRun(tool, base + quiet, environment: environment, timeout: 40))
+        let meters = usageClaudeMeters(answer["result"] as? String ?? "")
+        if !meters.isEmpty {
+            return ["provider": "claude", "email": email, "plan": status["planTier"] as? String ?? status["subscriptionType"] as? String ?? "",
+                    "meters": meters, "readAt": usageStamp(Date())]
+        }
+        // Why not, as far as the tool says: its answer if it gave one, else what it printed (errors included).
+        said = answer["result"] as? String ?? ""
+        if said.isEmpty { said = usageRun(tool, base + quiet, environment: environment, timeout: 40, withErrors: true) }
+        if !said.contains("unknown option") { break }
     }
-    return ["provider": "claude", "email": email, "plan": status["planTier"] as? String ?? status["subscriptionType"] as? String ?? "",
-            "meters": meters, "readAt": usageStamp(Date())]
+    let reason = said.split(whereSeparator: \.isNewline).first.map(String.init) ?? "没有输出"
+    return ["provider": "claude", "error": String("Claude 用量读不出来（\(email)）：\(reason)".prefix(80))]
 }
 
 // MARK: - Codex
