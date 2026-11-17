@@ -143,6 +143,11 @@ func missionControlIsOpen() -> Bool {
     }
 }
 
+/// Until this time (DispatchTime uptime, in nanoseconds) the pointer is being
+/// moved by an action, not by the person. Whoever watches the pointer should
+/// not read meaning into where it goes. Written by the action, read elsewhere.
+nonisolated(unsafe) var bridgeMovingPointerUntil: UInt64 = 0
+
 private func movePointer(to point: CGPoint) {
     CGWarpMouseCursorPosition(point)
     CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: .mouseMoved,
@@ -158,6 +163,8 @@ func showAllDesktops() {
         return
     }
     guard let home = CGEvent(source: nil)?.location else { return }
+    bridgeMovingPointerUntil = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+    defer { bridgeMovingPointerUntil = DispatchTime.now().uptimeNanoseconds + 200_000_000 }
     missionControl()
     for _ in 0..<40 where !missionControlIsOpen() { usleep(25_000) }
     usleep(400_000)   // let the opening animation settle, or the touch is ignored

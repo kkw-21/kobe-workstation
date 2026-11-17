@@ -113,6 +113,7 @@ middle_tap   = oskey:ctrl+up        # wheel click
 middle_left  = oskey:ctrl+right     # hold the wheel click and move left
 dpi.b042     = 1900                 # pointer resolution for one model
 haptic_tap   = view:desktops        # MX Master 4 thumb panel
+swipe.mm     = 6                    # travel that makes a hold a swipe
 pulse.swipe  = 0                    # haptic tick when a swipe is recognised
 ```
 
@@ -125,8 +126,10 @@ other Mac) take a pattern number from 0 to 14.
 
 Button names: `back`, `forward`, `mode_shift` (behind the wheel), `gesture`
 (thumb rest), `middle` (wheel click), `haptic` (MX Master 4 thumb panel). A
-button that is not listed keeps what the mouse does by itself. Edits apply
-within a few seconds. Test without the mouse:
+button that is not listed keeps what the mouse does by itself. Only the
+directions listed for a button count as swipes: with `haptic_left` and
+`haptic_right` but no `_up` or `_down`, a press that slips up or down still
+runs `haptic_tap`. Edits apply within a few seconds. Test without the mouse:
 
 ```zsh
 ./WorkstationPeer --mouse send back

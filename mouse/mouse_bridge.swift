@@ -13,7 +13,9 @@
 // Config: ~/.config/kobe-workstation/mouse.conf
 //   <button> = <action>              back = key:cmd+c
 //   <button>_tap / _up / _down / _left / _right = <action>
-//                                    hold the button and move the mouse
+//                                    hold the button and move the mouse; a
+//                                    direction with no line is not a swipe
+//   swipe.mm = <2-60>                travel that makes a hold a swipe (10)
 //   dpi = <number>                   pointer resolution, all mice
 //   dpi.<product id> = <number>      one model, e.g. dpi.b042 = 1900
 //   pulse.swipe = <0-14>             haptic pattern when a swipe is recognised
@@ -42,12 +44,14 @@ struct MouseConfig {
     var buttons: [MouseButton] = []
     var dpi: [String: Int] = [:]
     var pulses: [String: UInt8] = [:]
+    var swipeMM = 10.0
 
     /// What to ask of the mice: every button named here that a mouse has.
     var hidppSetup: HIDPPSetup {
         var setup = HIDPPSetup()
         setup.dpi = dpi
         setup.pulses = pulses
+        setup.swipeMM = swipeMM
         let known = Set(hidppControlNames.values)
         for button in buttons {
             if known.contains(button.name) {
@@ -55,7 +59,10 @@ struct MouseConfig {
             } else if let underscore = button.name.lastIndex(of: "_"),
                       ["tap", "up", "down", "left", "right"].contains(String(button.name[button.name.index(after: underscore)...])),
                       known.contains(String(button.name[..<underscore])) {
-                setup.gesture.insert(String(button.name[..<underscore]))
+                let base = String(button.name[..<underscore])
+                let part = String(button.name[button.name.index(after: underscore)...])
+                setup.gesture.insert(base)
+                if part != "tap" { setup.swipes[base, default: []].insert(part) }
             }
         }
         // A button with swipes reports on release, so it cannot also be plain.
@@ -82,6 +89,14 @@ func loadMouseConfig() -> MouseConfig {
                 continue
             }
             config.dpi[name == "dpi" ? "*" : String(name.dropFirst(4))] = value
+            continue
+        }
+        if name == "swipe.mm" {
+            guard let value = Double(rest), (2...60).contains(value) else {
+                actionLog("mouse.conf: 'swipe.mm' needs a number between 2 and 60")
+                continue
+            }
+            config.swipeMM = value
             continue
         }
         if name.hasPrefix("pulse.") {
@@ -118,6 +133,10 @@ nonisolated(unsafe) var wantedSetup = HIDPPSetup()
 nonisolated(unsafe) var configModified = Date.distantPast
 nonisolated(unsafe) var pendingByKeyCode: [CGKeyCode: String] = [:]
 nonisolated(unsafe) var lastFired: [String: Date] = [:]
+/// Until this time (DispatchTime uptime, in nanoseconds) the other Mac may be
+/// moving its own pointer for an action it was just handed (see
+/// showAllDesktops), so a display change reported from there is not a crossing.
+nonisolated(unsafe) var otherMacMovingPointerUntil: UInt64 = 0
 
 func reloadConfigIfChanged() {
     let attributes = try? FileManager.default.attributesOfItem(atPath: mouseConfigPath)
@@ -159,6 +178,7 @@ func performLocal(_ name: String, origin: String) {
 
 func handleLocalPress(_ name: String) {
     if peerConfig.role == "sender", peerForward(button: name) {
+        otherMacMovingPointerUntil = DispatchTime.now().uptimeNanoseconds + 2_500_000_000
         actionLog("mouse \(name) -> handled by the other Mac")
         HIDPPManager.shared.pulse("other_mac")
         return
@@ -275,6 +295,13 @@ final class PointerWatcher {
     private func tick() {
         guard HIDPPManager.shared.canPulse, let location = CGEvent(source: nil)?.location else { return }
         if location != last {
+            if DispatchTime.now().uptimeNanoseconds < bridgeMovingPointerUntil {
+                // An action is moving the pointer (see showAllDesktops): follow
+                // it without treating its trip across the displays as a crossing.
+                last = location
+                display = displayAt(location)
+                return
+            }
             let first = last.x < 0
             last = location
             lastMoved = .now()
@@ -303,7 +330,8 @@ final class PointerWatcher {
                 queue.async { [self] in
                     polling = false
                     guard onOtherMac, let now = answer?.display, now != 0 else { return }
-                    if let before = otherDisplay, before != now {
+                    if let before = otherDisplay, before != now,
+                       DispatchTime.now().uptimeNanoseconds >= otherMacMovingPointerUntil {
                         actionLog("pointer: moved to another display on the other Mac")
                         HIDPPManager.shared.pulse("switch_screen")
                     }

@@ -37,6 +37,11 @@ struct HIDPPSetup: Equatable {
     /// Buttons that fire `<name>_tap`, or `<name>_up/_down/_left/_right` when
     /// the mouse is moved while they are held.
     var gesture = Set<String>()
+    /// For each gesture button, the directions that have an action. Movement
+    /// in any other direction is not a swipe, so the release is still a tap.
+    var swipes: [String: Set<String>] = [:]
+    /// Travel, in millimetres, that turns a held gesture button into a swipe.
+    var swipeMM = 10.0
     /// Pointer resolution to set, by product id (hex, lowercase) or "*".
     var dpi: [String: Int] = [:]
     /// Haptic pattern to play for an event ("swipe", "other_mac",
@@ -74,6 +79,7 @@ final class HIDPPMouse {
     var pressed = Set<UInt16>()
     var travel: [UInt16: (dx: Int, dy: Int, fired: Bool)] = [:]
     var lastVerified = Date.distantPast
+    var dpi = 1000                        // what the sensor reports movement in
 
     // One request waits for one reply at a time.
     var awaiting: (feature: UInt8, function: UInt8)?
@@ -107,8 +113,6 @@ final class HIDPPManager {
     private var busy = false
     private var standingDown = false
     private let softwareID: UInt8 = 0x0B
-    /// Movement, in sensor counts, that turns a held gesture button into a swipe.
-    private let swipeThreshold = 220
 
     func start() {
         let thread = Thread { [self] in run() }
@@ -275,17 +279,24 @@ final class HIDPPManager {
         mouse.pressed = now
     }
 
+    /// A swipe needs enough travel, mostly along one axis, in a direction the
+    /// config has an action for. Pressing a button shoves the mouse a little,
+    /// so the distance is a physical one: sensor counts depend on the dpi.
     private func moved(_ dx: Int, _ dy: Int, on mouse: HIDPPMouse) {
+        guard let setup = mouse.applied else { return }
+        let threshold = max(1, Int(setup.swipeMM * Double(mouse.dpi) / 25.4))
         for (cid, var travel) in mouse.travel where !travel.fired {
             travel.dx += dx
             travel.dy += dy
-            if max(abs(travel.dx), abs(travel.dy)) >= swipeThreshold, let name = hidppControlNames[cid] {
-                travel.fired = true
-                play("swipe")
+            if let name = hidppControlNames[cid] {
                 let direction = abs(travel.dx) > abs(travel.dy)
                     ? (travel.dx > 0 ? "right" : "left")
                     : (travel.dy > 0 ? "down" : "up")
-                onButton("\(name)_\(direction)")
+                if max(abs(travel.dx), abs(travel.dy)) >= threshold, setup.swipes[name]?.contains(direction) == true {
+                    travel.fired = true
+                    play("swipe")
+                    onButton("\(name)_\(direction)")
+                }
             }
             mouse.travel[cid] = travel
         }
@@ -390,14 +401,16 @@ final class HIDPPManager {
                 _ = call(mouse, sensor, 3, [0, UInt8((dpi >> 8) & 0xFF), UInt8(dpi & 0xFF)])
             }
             if let current = call(mouse, sensor, 2, [0]) {
-                dpiNote = ", pointer \(Int(current[1]) << 8 | Int(current[2])) dpi"
+                mouse.dpi = max(200, Int(current[1]) << 8 | Int(current[2]))
+                dpiNote = ", pointer \(mouse.dpi) dpi"
             }
         }
 
         mouse.applied = wanted
         mouse.lastVerified = Date()
         let list = diverted.keys.sorted().compactMap { hidppControlNames[$0] }.joined(separator: " ")
-        hidppLog("\(mouse.name): reading \(list.isEmpty ? "no buttons" : list)\(dpiNote)")
+        let swipeNote = wanted.swipes.isEmpty ? "" : ", swipe after \(Int(wanted.swipeMM)) mm"
+        hidppLog("\(mouse.name): reading \(list.isEmpty ? "no buttons" : list)\(dpiNote)\(swipeNote)")
     }
 
     /// The mouse forgets its diversions when it sleeps or reconnects.
