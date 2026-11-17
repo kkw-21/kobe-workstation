@@ -34,7 +34,7 @@ struct PeerConfig {
     var peerHost = ""           // sender only, e.g. Other-Mac.local
     var port: UInt16 = 47811
     var secret = ""
-    var timeoutMs = 120         // sender waits this long for the receiver
+    var timeoutMs = 250         // sender waits this long for the receiver
     var activity = "cursor"     // cursor | session | hid
 
     static func load() -> PeerConfig {
@@ -191,6 +191,10 @@ final class PeerSender {
     static let shared = PeerSender()
     private var socketFD: Int32 = -1
     private var downUntil = Date.distantPast
+    // Unanswered requests in a row. Wi-Fi between two Macs has slow moments,
+    // so one miss is not treated as the peer being gone.
+    private var misses = 0
+    private let missesBeforeBackoff = 3
     private var heldOnPeer = Set<String>()
     // Presses arrive from the HID run loop and from double-click timers.
     private let lock = NSLock()
@@ -251,13 +255,20 @@ final class PeerSender {
                 guard count > 0 else { break }
                 guard let reply = peerDecode(String(decoding: buffer[0..<count], as: UTF8.self)),
                       reply.type == "ack", reply.body.hasPrefix("\(nonce):") else { continue }
+                misses = 0
                 return String(reply.body.dropFirst(nonce.count + 1))
             }
         }
-        // No answer: the peer is asleep, off, or off this network. Skip it for
-        // a while so local presses do not pay the timeout every time.
-        closeSocket()
-        downUntil = Date().addingTimeInterval(10)
+        // No answer. A single miss is usually a slow moment on the network, so
+        // the next press asks again. After several in a row the peer is taken
+        // to be asleep, off, or off this network, and is skipped for a while so
+        // local presses do not pay the timeout every time. One request is let
+        // through after each pause, to notice the peer coming back.
+        misses += 1
+        if misses >= missesBeforeBackoff {
+            closeSocket()   // look the host up again next time
+            downUntil = Date().addingTimeInterval(10)
+        }
         return nil
     }
 

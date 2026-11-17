@@ -36,7 +36,7 @@ umask 077
   echo "port = 47811"
   echo "secret = $secret"
   echo "# How long a press waits for the other Mac before running locally."
-  echo "timeout_ms = 120"
+  echo "timeout_ms = 250"
   echo "# cursor | session | hid - how this Mac decides it has the mouse"
   echo "activity = cursor"
 } > "$peer_conf"
