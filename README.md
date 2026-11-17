@@ -199,8 +199,8 @@ middle_tap   = oskey:ctrl+up        # wheel click
 middle_left  = oskey:ctrl+right     # hold the wheel click and move left
 dpi.b042     = 1900                 # pointer resolution for one model
 haptic_tap   = view:desktops        # MX Master 4 thumb panel
-swipe.mm     = 6                    # travel that makes a hold a swipe
-pulse.swipe  = 0                    # haptic tick when a swipe is recognised
+swipe.mm     = 8                    # travel that makes a hold a swipe
+pulse.switch_screen = 4             # haptic tick when the pointer changes display
 ```
 
 `view:desktops` opens Mission Control and expands the desktops bar on every

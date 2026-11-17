@@ -66,6 +66,18 @@ func optionsPlusIsRunning() -> Bool {
     return false
 }
 
+/// One press of a gesture button, from going down to coming up.
+struct HIDPPHold {
+    var dx = 0, dy = 0                    // where the mouse is now, from where it was pressed
+    var minX = 0, maxX = 0, minY = 0, maxY = 0
+    // When each of those was reached, counted in movement reports: which came
+    // first says which way the mouse travelled between them.
+    var minXAt = 0, maxXAt = 0, minYAt = 0, maxYAt = 0
+    var reports = 0
+    var bounce = false                    // came too soon after the last release to be meant
+    let downAt = Date()
+}
+
 final class HIDPPMouse {
     let device: IOHIDDevice
     let name: String
@@ -77,7 +89,8 @@ final class HIDPPMouse {
     var applied: HIDPPSetup?              // nil = not set up
     var diverted: [UInt16: Bool] = [:]    // cid -> reports movement too
     var pressed = Set<UInt16>()
-    var travel: [UInt16: (dx: Int, dy: Int, fired: Bool)] = [:]
+    var travel: [UInt16: HIDPPHold] = [:]
+    var lastRelease: [UInt16: Date] = [:]
     var lastVerified = Date.distantPast
     var dpi = 1000                        // what the sensor reports movement in
 
@@ -113,6 +126,24 @@ final class HIDPPManager {
     private var busy = false
     private var standingDown = false
     private let softwareID: UInt8 = 0x0B
+    /// A press that starts this soon after the same button came up is the
+    /// force sensor chattering or a slip, not a second press.
+    private let bounceInterval = 0.25
+    /// At most one pulse in this long, so that several things happening at
+    /// once (a swipe that also crosses to the other Mac, a pointer crossing
+    /// two displays in a row) feel like one tick and not a rattle.
+    private let pulseInterval = 0.8
+    private var lastPulse = Date.distantPast
+    /// The pointer crossing several displays or Macs in one sweep is one
+    /// event to the hand: only the first crossing pulses, until the pointer
+    /// has gone this long without another.
+    private let crossingRest = 1.2
+    private var lastCrossing = Date.distantPast
+    /// A swipe is a short stroke. A mouse that goes further or faster than
+    /// this while the button is down was being moved to point at something,
+    /// and the press is a tap.
+    private let flightMM = 50.0
+    private let flightSpeed = 250.0       // millimetres a second
 
     func start() {
         let thread = Thread { [self] in run() }
@@ -220,9 +251,16 @@ final class HIDPPManager {
     }
 
     private func play(_ event: String) {
+        if event.hasPrefix("switch_") {
+            let rested = Date().timeIntervalSince(lastCrossing) >= crossingRest
+            lastCrossing = Date()
+            guard rested else { return }
+        }
+        guard Date().timeIntervalSince(lastPulse) >= pulseInterval else { return }
         for mouse in mice {
             guard let pattern = mouse.applied?.pulses[event], let haptic = mouse.features[0x19B0] else { continue }
             send(mouse, haptic, 4, [pattern])
+            lastPulse = Date()
         }
     }
 
@@ -267,38 +305,67 @@ final class HIDPPManager {
         for cid in now.subtracting(mouse.pressed) {
             guard let name = hidppControlNames[cid], let movement = mouse.diverted[cid] else { continue }
             if movement {
-                mouse.travel[cid] = (0, 0, false)
+                var hold = HIDPPHold()
+                if let last = mouse.lastRelease[cid], hold.downAt.timeIntervalSince(last) < bounceInterval { hold.bounce = true }
+                mouse.travel[cid] = hold
             } else {
                 onButton(name)
             }
         }
         for cid in mouse.pressed.subtracting(now) {
-            guard let name = hidppControlNames[cid], let travel = mouse.travel.removeValue(forKey: cid) else { continue }
-            if !travel.fired { onButton("\(name)_tap") }
+            guard let name = hidppControlNames[cid], let hold = mouse.travel.removeValue(forKey: cid) else { continue }
+            mouse.lastRelease[cid] = Date()
+            let (button, outcome) = judge(hold, name, on: mouse)
+            // One line per press, with what the mouse did meanwhile: this is
+            // what swipe.mm is tuned from.
+            let mm = { (counts: Int) in String(format: "%+.1f", Double(counts) * 25.4 / Double(mouse.dpi)) }
+            let ms = Int(Date().timeIntervalSince(hold.downAt) * 1000)
+            hidppLog("\(name) held \(ms) ms, ended \(mm(hold.dx)) \(mm(hold.dy)) mm (x \(mm(hold.minX))..\(mm(hold.maxX)), y \(mm(hold.minY))..\(mm(hold.maxY))) -> \(outcome)")
+            if let button {
+                if !button.hasSuffix("_tap") { play("swipe") }
+                onButton(button)
+            }
         }
         mouse.pressed = now
     }
 
-    /// A swipe needs enough travel, mostly along one axis, in a direction the
-    /// config has an action for. Pressing a button shoves the mouse a little,
-    /// so the distance is a physical one: sensor counts depend on the dpi.
+    /// Decides, when a gesture button comes up, what the press was. Returns
+    /// the button name to report (nil for none) and a word for the log.
+    ///
+    /// The whole press is looked at, not its first few millimetres: a hand
+    /// often draws back a little before a stroke, or is still coming back from
+    /// the last one, and the first movement would give the opposite direction.
+    /// The stroke is the longest stretch the mouse covered, from one far point
+    /// to the other, and its direction is the order they were reached in.
+    private func judge(_ hold: HIDPPHold, _ name: String, on mouse: HIDPPMouse) -> (String?, String) {
+        if hold.bounce { return (nil, "ignored (too soon after the last press)") }
+        guard let setup = mouse.applied else { return (nil, "ignored (mouse not set up)") }
+        let acrossX = hold.maxX - hold.minX
+        let acrossY = hold.maxY - hold.minY
+        let direction = acrossX >= acrossY
+            ? (hold.minXAt < hold.maxXAt ? "right" : "left")
+            : (hold.minYAt < hold.maxYAt ? "down" : "up")
+        let stroke = Double(max(acrossX, acrossY)) * 25.4 / Double(mouse.dpi)
+        guard stroke >= setup.swipeMM, setup.swipes[name]?.contains(direction) == true else {
+            return ("\(name)_tap", "tap")
+        }
+        let seconds = max(0.05, Date().timeIntervalSince(hold.downAt))
+        if stroke > flightMM || stroke / seconds > flightSpeed {
+            return ("\(name)_tap", "tap (too far or too fast for a swipe: the mouse was being moved)")
+        }
+        return ("\(name)_\(direction)", direction)
+    }
+
     private func moved(_ dx: Int, _ dy: Int, on mouse: HIDPPMouse) {
-        guard let setup = mouse.applied else { return }
-        let threshold = max(1, Int(setup.swipeMM * Double(mouse.dpi) / 25.4))
-        for (cid, var travel) in mouse.travel where !travel.fired {
-            travel.dx += dx
-            travel.dy += dy
-            if let name = hidppControlNames[cid] {
-                let direction = abs(travel.dx) > abs(travel.dy)
-                    ? (travel.dx > 0 ? "right" : "left")
-                    : (travel.dy > 0 ? "down" : "up")
-                if max(abs(travel.dx), abs(travel.dy)) >= threshold, setup.swipes[name]?.contains(direction) == true {
-                    travel.fired = true
-                    play("swipe")
-                    onButton("\(name)_\(direction)")
-                }
-            }
-            mouse.travel[cid] = travel
+        for (cid, var hold) in mouse.travel {
+            hold.reports += 1
+            hold.dx += dx
+            hold.dy += dy
+            if hold.dx < hold.minX { hold.minX = hold.dx; hold.minXAt = hold.reports }
+            if hold.dx > hold.maxX { hold.maxX = hold.dx; hold.maxXAt = hold.reports }
+            if hold.dy < hold.minY { hold.minY = hold.dy; hold.minYAt = hold.reports }
+            if hold.dy > hold.maxY { hold.maxY = hold.dy; hold.maxYAt = hold.reports }
+            mouse.travel[cid] = hold
         }
     }
 

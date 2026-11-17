@@ -159,6 +159,7 @@ private func movePointer(to point: CGPoint) {
 /// so the pointer is sent there for a moment and then put back.
 func showAllDesktops() {
     if missionControlIsOpen() {
+        actionLog("view:desktops: Mission Control is open, closing it")
         missionControl()
         return
     }

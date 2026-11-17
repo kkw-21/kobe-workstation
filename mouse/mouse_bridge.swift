@@ -133,6 +133,11 @@ nonisolated(unsafe) var wantedSetup = HIDPPSetup()
 nonisolated(unsafe) var configModified = Date.distantPast
 nonisolated(unsafe) var pendingByKeyCode: [CGKeyCode: String] = [:]
 nonisolated(unsafe) var lastFired: [String: Date] = [:]
+/// Taps read from the mouse that are waiting for, or in the middle of, their
+/// action. The same tap again meanwhile is dropped: it was made before the
+/// first one had shown anything, and with an action that toggles (Mission
+/// Control) it would undo it. Swipes are not held back: two in a row are meant.
+nonisolated(unsafe) var inFlight = Set<String>()
 /// Until this time (DispatchTime uptime, in nanoseconds) the other Mac may be
 /// moving its own pointer for an action it was just handed (see
 /// showAllDesktops), so a display change reported from there is not a crossing.
@@ -173,7 +178,11 @@ func performLocal(_ name: String, origin: String) {
         actionLog("mouse: no action for '\(name)' in mouse.conf")
         return
     }
+    // The pointer is on this Mac and about to be busy with the action: a
+    // display change in the next moment is not the person crossing over.
+    bridgeMovingPointerUntil = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
     runAction(action, label: "mouse \(name) (\(origin))")
+    bridgeMovingPointerUntil = DispatchTime.now().uptimeNanoseconds + 1_200_000_000
 }
 
 func handleLocalPress(_ name: String) {
@@ -249,7 +258,16 @@ peerLinkStart { name, _ in
 
 // Buttons read straight from the mouse this Mac is connected to.
 HIDPPManager.shared.setup = { stateQueue.sync { wantedSetup } }
-HIDPPManager.shared.onButton = { name in workQueue.async { handleLocalPress(name) } }
+HIDPPManager.shared.onButton = { name in
+    guard !name.hasSuffix("_tap") || stateQueue.sync(execute: { inFlight.insert(name).inserted }) else {
+        actionLog("mouse \(name) ignored: the same press is still being carried out")
+        return
+    }
+    workQueue.async {
+        handleLocalPress(name)
+        stateQueue.sync { _ = inFlight.remove(name) }
+    }
+}
 HIDPPManager.shared.start()
 
 // MARK: - Pointer crossings (haptic pulse when the pointer changes screen)
@@ -296,10 +314,16 @@ final class PointerWatcher {
         guard HIDPPManager.shared.canPulse, let location = CGEvent(source: nil)?.location else { return }
         if location != last {
             if DispatchTime.now().uptimeNanoseconds < bridgeMovingPointerUntil {
-                // An action is moving the pointer (see showAllDesktops): follow
-                // it without treating its trip across the displays as a crossing.
+                // An action is running here (and may be moving the pointer, see
+                // showAllDesktops): follow the pointer without treating where
+                // it goes as a crossing. The pointer is on this Mac.
                 last = location
+                lastMoved = .now()
+                moves += 1
+                asked = false
                 display = displayAt(location)
+                onOtherMac = false
+                otherDisplay = nil
                 return
             }
             let first = last.x < 0
