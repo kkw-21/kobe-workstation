@@ -196,7 +196,14 @@ private func usageClaude(_ tool: String, directory: String, environment: [String
     // The opening line of /usage says nothing; what follows it is what could not be read.
     let lines = said.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
         .filter { !$0.isEmpty && !$0.hasPrefix("You are currently using") }
-    let reason = lines.isEmpty ? "没有输出" : lines.prefix(4).joined(separator: " / ")
+    // An answer with the breakdown but no limit lines: Claude Code itself got no limits for this sign-in. How it
+    // is signed in, and its version, are what tell why.
+    var reason = lines.isEmpty ? "没有输出" : lines.prefix(4).joined(separator: " / ")
+    if said.contains("What's contributing") {
+        let version = usageRun(tool, ["--version"], environment: environment, timeout: 20).split(separator: " ").first.map(String.init) ?? "?"
+        let facts = ["authMethod", "subscriptionType", "planTier"].map { status[$0] as? String ?? "-" } + ["v\(version)"]
+        reason = "回答里没有额度行 [\(facts.joined(separator: ", "))]"
+    }
     return ["provider": "claude", "error": String("Claude 用量读不出来（\(email)）：\(reason)".prefix(200))]
 }
 
