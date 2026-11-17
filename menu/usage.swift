@@ -146,22 +146,27 @@ func usageResetDate(_ text: String, now: Date = Date()) -> Date? {
     return nil
 }
 
-/// The weekly lines of /usage as meters:
+/// The limit lines of /usage as meters:
+///   Current session: 12% used · resets 3pm (America/Los_Angeles)
 ///   Current week (all models): 38% used · resets Nov 18 at 9am (America/Los_Angeles)
 ///   Current week (Fable): 40% used · resets Nov 18 at 9am (America/Los_Angeles)
+/// The weekly ones are what the board shows; an account that has only the
+/// session line gets that one.
 func usageClaudeMeters(_ text: String, now: Date = Date()) -> [[String: Any]] {
-    guard let pattern = try? NSRegularExpression(pattern: #"^Current week(?: \(([^)]*)\))?: (\d+(?:\.\d+)?)% used(?:.*?resets (.+))?$"#) else { return [] }
-    return text.components(separatedBy: .newlines).compactMap { line -> [String: Any]? in
+    guard let pattern = try? NSRegularExpression(pattern: #"^Current (session|week)(?: \(([^)]*)\))?:\s*<?\s*(\d+(?:\.\d+)?)\s*% used(?:.*?resets (.+))?$"#) else { return [] }
+    var weekly: [[String: Any]] = [], session: [[String: Any]] = []
+    for line in text.components(separatedBy: .newlines) {
         let line = line.trimmingCharacters(in: .whitespaces)
-        guard let match = pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
+        guard let match = pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { continue }
         let part = { (index: Int) -> String in Range(match.range(at: index), in: line).map { String(line[$0]) } ?? "" }
-        let scope = part(1)
-        var meter: [String: Any] = ["label": scope.isEmpty || scope.lowercased() == "all models" ? "全部" : String(scope.prefix(12)),
-                                    "used": Int((Double(part(2)) ?? 0).rounded())]
-        if let date = usageResetDate(part(3), now: now) { meter["resetsAt"] = usageStamp(date) }
-        else if !part(3).isEmpty { meter["resetText"] = String(part(3).prefix(40)) }
-        return meter
+        let scope = part(2)
+        let label = part(1) == "session" ? "5小时" : scope.isEmpty || scope.lowercased() == "all models" ? "全部" : String(scope.prefix(12))
+        var meter: [String: Any] = ["label": label, "used": Int((Double(part(3)) ?? 0).rounded())]
+        if let date = usageResetDate(part(4), now: now) { meter["resetsAt"] = usageStamp(date) }
+        else if !part(4).isEmpty { meter["resetText"] = String(part(4).prefix(40)) }
+        if part(1) == "session" { session.append(meter) } else { weekly.append(meter) }
     }
+    return weekly.isEmpty ? session : weekly
 }
 
 private func usageClaude(_ tool: String, directory: String, environment: [String: String]) -> [String: Any]? {
@@ -188,8 +193,11 @@ private func usageClaude(_ tool: String, directory: String, environment: [String
         if said.isEmpty { said = usageRun(tool, base + quiet, environment: environment, timeout: 40, withErrors: true) }
         if !said.contains("unknown option") { break }
     }
-    let reason = said.split(whereSeparator: \.isNewline).first.map(String.init) ?? "没有输出"
-    return ["provider": "claude", "error": String("Claude 用量读不出来（\(email)）：\(reason)".prefix(80))]
+    // The opening line of /usage says nothing; what follows it is what could not be read.
+    let lines = said.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty && !$0.hasPrefix("You are currently using") }
+    let reason = lines.isEmpty ? "没有输出" : lines.prefix(4).joined(separator: " / ")
+    return ["provider": "claude", "error": String("Claude 用量读不出来（\(email)）：\(reason)".prefix(200))]
 }
 
 // MARK: - Codex

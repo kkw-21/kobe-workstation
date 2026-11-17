@@ -33,6 +33,11 @@ expect(usageResetDate("Jan 2 at 9am (America/Los_Angeles)", now: stamp("2026-12-
 expect(usageResetDate("someday soon", now: now) == nil, "unreadable text is no date")
 expect((usageClaudeMeters("Current week (all models): 5% used · resets someday soon", now: now).first?["resetText"] as? String) == "someday soon", "unreadable reset is kept as text")
 
+let quiet = usageClaudeMeters("Current session: <1% used · resets 3pm (America/Los_Angeles)\nCurrent week (all models):  0% used", now: now)
+expect(quiet.map { $0["label"] as? String } == ["全部"] && quiet[0]["used"] as? Int == 0, "weekly wins over session, got \(quiet)")
+let only = usageClaudeMeters("Current session: <1% used · resets 3pm (America/Los_Angeles)", now: now)
+expect(only.map { $0["label"] as? String } == ["5小时"] && only[0]["used"] as? Int == 1 && only[0]["resetsAt"] as? String == "2026-11-17T23:00:00Z", "session alone is shown, got \(only)")
+
 let codex = usageCodexMeters(["primary": ["usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1795000000],
                               "secondary": ["usedPercent": 29.4, "windowDurationMins": 10080, "resetsAt": 1795235673]])
 expect(codex.map { $0["label"] as? String } == ["每周", "5小时"], "weekly window first, got \(codex)")
