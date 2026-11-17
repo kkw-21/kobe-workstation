@@ -643,6 +643,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         statusItem.button?.toolTip = "Kobe Workstation - \(busy ?? (status.healthy ? "running" : "needs attention"))"
         panel.update(status, busy: busy)
+        // What the panel shows, as text, for checking from a terminal.
+        let peerLine = status.peer.map { "peer \($0.encoded) age_ms=\(status.peerAgeMs)" } ?? "peer none"
+        let rttLine = status.rttMs.map { "rtt_ms=\($0)" } ?? "rtt_ms=-"
+        try? "local \(status.local.encoded)\n\(peerLine)\n\(rttLine)\n"
+            .write(toFile: "\(installDir)/menu.status", atomically: true, encoding: .utf8)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
