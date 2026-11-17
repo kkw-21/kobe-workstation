@@ -78,4 +78,9 @@ check "edits gone: catches up" '[[ $(calls) == 6 && $(head_of mac) == $(head_of 
 check "a second run while one is in progress does nothing" '[[ $(calls) == 6 ]]'
 /bin/rmdir "$install/update.lock"; run
 check "lock released: runs" '[[ $(calls) == 7 ]]'
+
+/bin/mv "$work/origin.git" "$work/gone.git"; push_to=gone run; run
+check "origin unreachable: logged once, nothing else happens" '[[ $(calls) == 7 && $(/usr/bin/grep -c "cannot fetch" "$install/update.log") == 1 ]]'
+/bin/mv "$work/gone.git" "$work/origin.git"; push menu/app.swift; run
+check "origin back: logged, and the update goes through" '[[ $(calls) == 8 && $(/usr/bin/grep -c "reachable again" "$install/update.log") == 1 ]]'
 echo "PASS"

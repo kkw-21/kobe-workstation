@@ -50,7 +50,22 @@ main() {
   [[ "$(/usr/bin/git symbolic-ref --short -q HEAD)" == "main" ]] || return 0
   local dirty="$(/usr/bin/git status --porcelain --untracked-files=no)"
 
-  if [[ -z "$dirty" ]] && /usr/bin/git fetch --quiet origin main 2>/dev/null; then
+  # A fetch that fails (asleep network, no saved GitHub login) is logged when
+  # it starts failing and when it works again, not every five minutes.
+  local fetched=0 problem=""
+  if [[ -z "$dirty" ]]; then
+    if problem="$(/usr/bin/git fetch --quiet origin main 2>&1)"; then
+      fetched=1
+      if [[ -f "$install_dir/update.offline" ]]; then
+        /bin/rm -f "$install_dir/update.offline"
+        log "origin reachable again"
+      fi
+    elif [[ ! -f "$install_dir/update.offline" ]]; then
+      : > "$install_dir/update.offline"
+      log "cannot fetch origin/main: ${problem%%$'\n'*}"
+    fi
+  fi
+  if (( fetched )); then
     if [[ "$(/usr/bin/git rev-parse HEAD)" != "$(/usr/bin/git rev-parse origin/main)" ]] \
        && /usr/bin/git merge-base --is-ancestor HEAD origin/main; then
       local incoming="$(/usr/bin/git rev-parse origin/main)"
