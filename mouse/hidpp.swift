@@ -108,6 +108,65 @@ final class HIDPPMouse {
     deinit { buffer.deallocate() }
 }
 
+/// Haptic patterns an MX Master 4 can play, with Logitech's names for them.
+let hidppPulseNames: [(pattern: UInt8, name: String)] = [
+    (0, "Sharp state change"), (1, "Damp state change"), (2, "Sharp collision"), (3, "Damp collision"),
+    (4, "Subtle collision"), (5, "Happy alert"), (6, "Angry alert"), (7, "Completed"),
+    (8, "Square"), (9, "Wave"), (10, "Firework"), (11, "Mad"),
+    (12, "Knock"), (13, "Jingle"), (14, "Ringing"), (27, "Whisper collision"),
+]
+
+/// Plays one pattern on every connected mouse that has a haptic motor, and
+/// returns how many played it. For `MouseBridge --pulse <n>`: a separate short
+/// run beside the bridge, which keeps the mouse open at the same time.
+func hidppPulseOnce(_ pattern: UInt8) -> Int {
+    let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+    IOHIDManagerSetDeviceMatching(manager, [kIOHIDVendorIDKey: 0x046D, kIOHIDDeviceUsagePageKey: 0xFF43] as CFDictionary)
+    IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+    guard let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else { return 0 }
+    // Another software id than the bridge's, so neither reads the other's replies.
+    let softwareID: UInt8 = 0x0C
+    var played = 0
+    for device in devices where IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess {
+        let box = HIDPPReplyBox()
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 64)
+        defer { buffer.deallocate() }
+        IOHIDDeviceRegisterInputReportCallback(device, buffer, 64, { context, _, _, _, reportID, report, length in
+            guard let context else { return }
+            let box = Unmanaged<HIDPPReplyBox>.fromOpaque(context).takeUnretainedValue()
+            var bytes = Array(UnsafeBufferPointer(start: report, count: length))
+            if bytes.first != UInt8(truncatingIfNeeded: reportID) { bytes.insert(UInt8(truncatingIfNeeded: reportID), at: 0) }
+            // The answer to "which index is feature 0x19B0": root feature, function 0.
+            if bytes.count >= 5, bytes[0] == 0x11, bytes[2] == 0x00, bytes[3] == box.softwareID { box.index = bytes[4] }
+        }, Unmanaged.passUnretained(box).toOpaque())
+        IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+        box.softwareID = softwareID
+        func send(_ feature: UInt8, _ function: UInt8, _ params: [UInt8]) {
+            var out = [UInt8](repeating: 0, count: 20)
+            out[0] = 0x11; out[1] = 0xFF; out[2] = feature; out[3] = (function << 4) | softwareID
+            for (offset, value) in params.enumerated() { out[4 + offset] = value }
+            IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, 0x11, out, out.count)
+        }
+        send(0x00, 0, [0x19, 0xB0])
+        let deadline = Date().addingTimeInterval(0.6)
+        while box.index == nil, Date() < deadline { CFRunLoopRunInMode(.defaultMode, 0.02, true) }
+        if let index = box.index, index != 0 {
+            send(index, 4, [pattern])
+            played += 1
+        }
+        IOHIDDeviceRegisterInputReportCallback(device, buffer, 64, nil, nil)
+        IOHIDDeviceUnscheduleFromRunLoop(device, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+    }
+    // Let the last report leave before the process ends.
+    CFRunLoopRunInMode(.defaultMode, 0.1, false)
+    return played
+}
+
+final class HIDPPReplyBox {
+    var softwareID: UInt8 = 0
+    var index: UInt8?
+}
+
 final class HIDPPManager {
     static let shared = HIDPPManager()
 
@@ -132,13 +191,8 @@ final class HIDPPManager {
     /// At most one pulse in this long, so that several things happening at
     /// once (a swipe that also crosses to the other Mac, a pointer crossing
     /// two displays in a row) feel like one tick and not a rattle.
-    private let pulseInterval = 0.8
+    private let pulseInterval = 0.3
     private var lastPulse = Date.distantPast
-    /// The pointer crossing several displays or Macs in one sweep is one
-    /// event to the hand: only the first crossing pulses, until the pointer
-    /// has gone this long without another.
-    private let crossingRest = 1.2
-    private var lastCrossing = Date.distantPast
     /// A swipe is a short stroke. A mouse that goes further or faster than
     /// this while the button is down was being moved to point at something,
     /// and the press is a tap.
@@ -240,9 +294,16 @@ final class HIDPPManager {
     // MARK: Haptics
 
     /// Plays the pattern configured for `event`, if any. Safe from any thread.
-    func pulse(_ event: String) {
+    func pulse(_ event: String) { pulse([event]) }
+
+    /// Plays the pattern of the first of `events` that has one.
+    func pulse(_ events: [String]) {
         guard let runLoop else { return }
-        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) { [self] in play(event) }
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) { [self] in
+            for mouse in mice {
+                if let event = events.first(where: { mouse.applied?.pulses[$0] != nil }) { play(event); return }
+            }
+        }
         CFRunLoopWakeUp(runLoop)
     }
 
@@ -251,11 +312,6 @@ final class HIDPPManager {
     }
 
     private func play(_ event: String) {
-        if event.hasPrefix("switch_") {
-            let rested = Date().timeIntervalSince(lastCrossing) >= crossingRest
-            lastCrossing = Date()
-            guard rested else { return }
-        }
         guard Date().timeIntervalSince(lastPulse) >= pulseInterval else { return }
         for mouse in mice {
             guard let pattern = mouse.applied?.pulses[event], let haptic = mouse.features[0x19B0] else { continue }

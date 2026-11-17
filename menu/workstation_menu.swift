@@ -562,6 +562,33 @@ final class ActionItem: NSMenuItem {
     @objc private func fire() { handler?() }
 }
 
+/// A button that can sit inside a menu: clicking it does not close the menu,
+/// so several can be tried one after another.
+final class ActionButton: NSButton {
+    private var handler: (() -> Void)?
+
+    convenience init(_ title: String, handler: @escaping () -> Void) {
+        self.init(title: title, target: nil, action: #selector(fire))
+        self.handler = handler
+        target = self
+        bezelStyle = .rounded
+        controlSize = .small
+        font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        alignment = .left
+    }
+
+    @objc private func fire() { handler?() }
+}
+
+/// The haptic patterns an MX Master 4 can play (the same list as
+/// hidppPulseNames in mouse/hidpp.swift, which this app does not build with).
+let vibrationNames: [(pattern: Int, name: String)] = [
+    (0, "Sharp state change"), (1, "Damp state change"), (2, "Sharp collision"), (3, "Damp collision"),
+    (4, "Subtle collision"), (5, "Happy alert"), (6, "Angry alert"), (7, "Completed"),
+    (8, "Square"), (9, "Wave"), (10, "Firework"), (11, "Mad"),
+    (12, "Knock"), (13, "Jingle"), (14, "Ringing"), (27, "Whisper collision"),
+]
+
 func infoItem(_ title: String) -> NSMenuItem {
     let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
     item.isEnabled = false
@@ -683,6 +710,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(sectionHeader("Configure"))
         menu.addItem(mouseButtonsMenu())
+        if status.local.mouseBridge != "none" { menu.addItem(vibrationsMenu()) }
         menu.addItem(okModeMenu())
 
         menu.addItem(.separator())
@@ -734,6 +762,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         items.append(.separator())
         items.append(ActionItem("Edit Buttons...", icon: "pencil") { open(path: path, asText: true) })
         return submenu("Mouse Buttons", icon: "cursorarrow.click.2", items)
+    }
+
+    /// A grid of buttons, one per haptic pattern, to feel them side by side
+    /// and choose which goes with which screen (pulse.here.builtin and the
+    /// rest in mouse.conf). The menu stays open while they are clicked.
+    private func vibrationsMenu() -> NSMenuItem {
+        let columns = 2
+        let buttons = vibrationNames.map { pattern, name in
+            ActionButton("\(pattern)   \(name)") { [weak self] in
+                self?.workQueue.async { shell("\(quoted("\(installDir)/MouseBridge")) --pulse \(pattern)") }
+            }
+        }
+        let rows = stride(from: 0, to: buttons.count, by: columns).map { Array(buttons[$0..<min($0 + columns, buttons.count)]) }
+        let grid = NSGridView(views: rows)
+        grid.rowSpacing = 4
+        grid.columnSpacing = 6
+        for button in buttons { button.widthAnchor.constraint(equalToConstant: 170).isActive = true }
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        let size = grid.fittingSize
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: size.width + 24, height: size.height + 16))
+        container.addSubview(grid)
+        NSLayoutConstraint.activate([
+            grid.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            grid.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        ])
+        let gridItem = NSMenuItem()
+        gridItem.view = container
+        return submenu("Try Vibrations", icon: "waveform", [
+            infoItem("Click a pattern to feel it on the mouse"),
+            gridItem,
+        ])
     }
 
     private func okModeMenu() -> NSMenuItem {

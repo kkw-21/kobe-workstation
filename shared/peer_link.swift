@@ -160,16 +160,20 @@ func peerPointerDisplay() -> UInt32 {
     return count > 0 ? display : 0
 }
 
-/// Reads "idle=<ms>" or "idle=<ms>,display=<id>" from a ping reply.
-func peerParsePointer(_ reply: String) -> (idleMs: Int, display: UInt32?)? {
+/// Reads "idle=<ms>", optionally followed by ",display=<id>" and
+/// ",builtin=<0|1>" (whether that display is the Mac's own screen), from a
+/// ping reply. An older receiver leaves the later fields out.
+func peerParsePointer(_ reply: String) -> (idleMs: Int, display: UInt32?, builtin: Bool?)? {
     var idleMs: Int?
     var display: UInt32?
+    var builtin: Bool?
     for field in reply.split(separator: ",") {
         if field.hasPrefix("idle=") { idleMs = Int(field.dropFirst(5)) }
         if field.hasPrefix("display=") { display = UInt32(field.dropFirst(8)) }
+        if field.hasPrefix("builtin=") { builtin = field.dropFirst(8) == "1" }
     }
     guard let idleMs else { return nil }
-    return (idleMs, display)
+    return (idleMs, display, builtin)
 }
 
 // MARK: - Wire format
@@ -431,7 +435,10 @@ final class PeerReceiver {
         case "ping":
             // Body "display" also asks which display the pointer is on. An
             // answer never contains a space, so the two are joined by a comma.
-            if packet.body == "display" { return "idle=\(peerLocalIdleMs()),display=\(peerPointerDisplay())" }
+            if packet.body == "display" {
+                let display = peerPointerDisplay()
+                return "idle=\(peerLocalIdleMs()),display=\(display),builtin=\(CGDisplayIsBuiltin(display) != 0 ? 1 : 0)"
+            }
             return "idle=\(peerLocalIdleMs())"
         case "stat":
             peerStatusReceived?(packet.body)
