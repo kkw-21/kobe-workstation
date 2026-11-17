@@ -39,8 +39,8 @@ struct HIDPPSetup: Equatable {
     var gesture = Set<String>()
     /// Pointer resolution to set, by product id (hex, lowercase) or "*".
     var dpi: [String: Int] = [:]
-    /// Haptic pattern to play for an event ("swipe", "other_mac"), on mice
-    /// that have a haptic motor.
+    /// Haptic pattern to play for an event ("swipe", "other_mac",
+    /// "switch_screen", "switch_mac"), on mice that have a haptic motor.
     var pulses: [String: UInt8] = [:]
 }
 
@@ -96,6 +96,10 @@ final class HIDPPManager {
     var setup: () -> HIDPPSetup = { HIDPPSetup() }
     /// Called on the HID thread with "back", "middle_tap", "middle_left", ...
     var onButton: (String) -> Void = { _ in }
+
+    /// True while a set-up mouse with a haptic motor is connected. Written on
+    /// the HID thread and only read elsewhere, to skip work when it is false.
+    private(set) var canPulse = false
 
     private var manager: IOHIDManager?
     private var runLoop: CFRunLoop?
@@ -165,6 +169,7 @@ final class HIDPPManager {
         hidppLog("\(mice[index].name) disconnected")
         IOHIDDeviceRegisterInputReportCallback(device, mice[index].buffer, 64, nil, nil)
         mice.remove(at: index)
+        refreshCanPulse()
     }
 
     // MARK: Requests
@@ -204,6 +209,10 @@ final class HIDPPManager {
         guard let runLoop else { return }
         CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) { [self] in play(event) }
         CFRunLoopWakeUp(runLoop)
+    }
+
+    private func refreshCanPulse() {
+        canPulse = !standingDown && mice.contains { $0.applied != nil && $0.features[0x19B0] != nil }
     }
 
     private func play(_ event: String) {
@@ -303,6 +312,7 @@ final class HIDPPManager {
                 hidppLog("Logi Options+ is not running: reading the mouse buttons directly")
             }
         }
+        defer { refreshCanPulse() }
         guard !standingDown else { return }
 
         let wanted = setup()

@@ -18,6 +18,8 @@
 //   dpi.<product id> = <number>      one model, e.g. dpi.b042 = 1900
 //   pulse.swipe = <0-14>             haptic pattern when a swipe is recognised
 //   pulse.other_mac = <0-14>         haptic pattern when the other Mac ran it
+//   pulse.switch_screen = <0-14>     ... when the pointer changes display
+//   pulse.switch_mac = <0-14>        ... when the pointer changes Mac
 //
 // Still understood, for a Mac that keeps Options+: the older
 //   <button> = <placeholder combo> -> <action>
@@ -229,6 +231,83 @@ peerLinkStart { name, _ in
 HIDPPManager.shared.setup = { stateQueue.sync { wantedSetup } }
 HIDPPManager.shared.onButton = { name in workQueue.async { handleLocalPress(name) } }
 HIDPPManager.shared.start()
+
+// MARK: - Pointer crossings (haptic pulse when the pointer changes screen)
+
+/// Options+ used to pulse an MX Master 4 when the pointer moved to another
+/// display. This does the same, and also when the pointer moves to the other
+/// Mac through Universal Control or comes back.
+///
+/// Another display is seen directly. The other Mac is inferred: Universal
+/// Control leaves this Mac's pointer standing still, so when it stops, the
+/// other Mac is asked once whether its pointer is the one moving.
+final class PointerWatcher {
+    private let queue = DispatchQueue(label: "kobe-workstation.mouse.pointer")
+    private let askQueue = DispatchQueue(label: "kobe-workstation.mouse.pointer.ask")
+    private var timer: DispatchSourceTimer?
+    private var last = CGPoint(x: -1, y: -1)
+    private var lastMoved = DispatchTime.now()
+    private var moves = 0             // counts movements, to spot a stale answer
+    private var asked = true          // nothing to ask until the pointer has moved
+    private var display: CGDirectDisplayID = 0
+    private var onOtherMac = false
+
+    func start() {
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(deadline: .now() + 1, repeating: .milliseconds(40), leeway: .milliseconds(10))
+        source.setEventHandler { [self] in tick() }
+        source.resume()
+        timer = source
+    }
+
+    private func displayAt(_ point: CGPoint) -> CGDirectDisplayID {
+        var id: CGDirectDisplayID = 0
+        var count: UInt32 = 0
+        CGGetDisplaysWithPoint(point, 1, &id, &count)
+        return count > 0 ? id : display
+    }
+
+    private func tick() {
+        guard HIDPPManager.shared.canPulse, let location = CGEvent(source: nil)?.location else { return }
+        if location != last {
+            let first = last.x < 0
+            last = location
+            lastMoved = .now()
+            moves += 1
+            asked = false
+            let now = displayAt(location)
+            if onOtherMac {
+                onOtherMac = false
+                actionLog("pointer: back on this Mac")
+                HIDPPManager.shared.pulse("switch_mac")
+            } else if now != display, !first {
+                actionLog("pointer: moved to another display")
+                HIDPPManager.shared.pulse("switch_screen")
+            }
+            display = now
+            return
+        }
+        guard peerConfig.role == "sender", !onOtherMac, !asked else { return }
+        let idleMs = Int((DispatchTime.now().uptimeNanoseconds - lastMoved.uptimeNanoseconds) / 1_000_000)
+        guard idleMs >= 120 else { return }
+        asked = true
+        let asking = moves
+        askQueue.async { [self] in
+            guard let reply = PeerSender.shared.request(type: "ping", body: "-"), reply.hasPrefix("idle="),
+                  let peerIdleMs = Int(reply.dropFirst(5)), peerIdleMs < 400 else { return }
+            queue.async { [self] in
+                // Ignore the answer if the pointer has moved here since asking.
+                guard moves == asking, !onOtherMac else { return }
+                onOtherMac = true
+                actionLog("pointer: moved to the other Mac")
+                HIDPPManager.shared.pulse("switch_mac")
+            }
+        }
+    }
+}
+
+let pointerWatcher = PointerWatcher()
+pointerWatcher.start()
 
 // Accessibility is what lets the bridge press keys for an action, and what the
 // placeholder tap needs. Without it, keep retrying so the grant takes effect
