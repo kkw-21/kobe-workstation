@@ -69,7 +69,7 @@ plist="$HOME/Library/LaunchAgents/$label.plist"
 </dict>
 </plist>
 PLIST
-./shared/restart_agent.sh "$label" "$plist"
+./shared/restart_agent.sh "$label" "$plist" LovelyRemoteReceiver
 
 echo
 echo "Receiver installed and running. This Mac is: $host_name"

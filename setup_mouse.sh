@@ -61,7 +61,7 @@ plist="$HOME/Library/LaunchAgents/$label.plist"
 </dict>
 </plist>
 PLIST
-./shared/restart_agent.sh "$label" "$plist"
+./shared/restart_agent.sh "$label" "$plist" MouseBridge
 
 echo
 echo "Mouse bridge installed."

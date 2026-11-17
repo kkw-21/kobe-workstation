@@ -358,9 +358,9 @@ final class PeerReceiver {
         let fd = socket(AF_INET6, SOCK_DGRAM, 0)
         guard fd >= 0 else { return false }
         var off: Int32 = 0
-        var on: Int32 = 1
         setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+        // No SO_REUSEADDR: the port must have exactly one listener. With it, a
+        // leftover older copy of a bridge kept answering alongside the new one.
         var address = sockaddr_in6()
         address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
         address.sin6_family = sa_family_t(AF_INET6)
@@ -462,11 +462,16 @@ func peerLinkStart(execute: @escaping (_ button: String, _ phase: String) -> Voi
     PeerCursorTracker.shared.start()
     if peerConfig.role == "receiver" {
         let receiver = PeerReceiver(execute: execute)
+        peerReceiver = receiver
         if receiver.start() {
-            peerReceiver = receiver
             peerLog("receiver listening on UDP \(peerPort), activity=\(peerConfig.activity)")
         } else {
-            peerLog("receiver failed to bind UDP \(peerPort): \(String(cString: strerror(errno)))")
+            // Usually the previous copy of this bridge, still shutting down.
+            peerLog("UDP \(peerPort) is in use (\(String(cString: strerror(errno)))): waiting for the other process to let go")
+            Thread.detachNewThread {
+                while !receiver.start() { sleep(1) }
+                peerLog("receiver listening on UDP \(peerPort), activity=\(peerConfig.activity)")
+            }
         }
     } else {
         peerLog("sender forwarding to \(peerConfig.peerHost):\(peerPort), activity=\(peerConfig.activity)")
