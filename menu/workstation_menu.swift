@@ -593,6 +593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             exchangeLock.unlock()
         }
         peerDeskProvider = { deskEncoded() }
+        usageStart()
         peerLinkStart { _, _ in }
         panelItem.view = panel
         menu.delegate = self

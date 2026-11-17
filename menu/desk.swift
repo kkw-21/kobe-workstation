@@ -66,7 +66,9 @@ nonisolated(unsafe) private var deskLocal: Data?
 
 /// Main thread: take a fresh reading for the other threads to use.
 func deskRefresh() {
-    guard let data = try? JSONSerialization.data(withJSONObject: deskRead(), options: [.sortedKeys]) else { return }
+    var reading = deskRead()
+    if let usage = usageReading() { reading["usage"] = usage }     // account usage rides along (usage.swift)
+    guard let data = try? JSONSerialization.data(withJSONObject: reading, options: [.sortedKeys]) else { return }
     deskLock.lock()
     deskLocal = data
     deskLock.unlock()

@@ -139,6 +139,33 @@ network for this. If the board is not running, the posts fail quietly. Quitting
 the menu app stops the reports; the board then shows the last reading as
 offline.
 
+### Account usage
+
+The board also shows how much of each coding-agent subscription is left and
+when it resets. Every five minutes each menu app asks the agents signed in on
+its Mac, with their own commands (`menu/usage.swift`):
+
+- Claude Code: `claude -p /usage` (answered without a model request)
+- Codex: `codex app-server` (`account/rateLimits/read`)
+
+Both answer from the vendor's servers, so a figure is current whichever device
+used the account. No token is read or sent by this repo; each tool uses its
+own sign-in. The readings ride along with the desk reading, so the receiver's
+accounts reach the board the same way its desktops do, and a new sign-in shows
+up on the board by itself.
+
+A second account of the same tool on one Mac lives in a directory of its own
+and is read from then on:
+
+```zsh
+CODEX_HOME=~/.codex-pro codex login            # any name after ~/.codex-
+CLAUDE_CONFIG_DIR=~/.claude-team claude        # then /login; any name after ~/.claude-
+```
+
+```zsh
+./test/usage.sh live     # what this Mac would report
+```
+
 ## Mouse buttons
 
 Logi Options+ only acts on the Mac the mouse is physically connected to, and it

@@ -7,7 +7,7 @@ cd "${0:A:h}/.."
 work="$(/usr/bin/mktemp -d)"
 trap '[[ -n "${server:-}" ]] && kill $server 2>/dev/null; /bin/rm -rf "$work"' EXIT
 /bin/cp test/desk_link.swift "$work/main.swift"   # top-level code must be in main.swift
-/usr/bin/swiftc "$work/main.swift" menu/desk.swift shared/peer_link.swift -o "$work/desk_link"
+/usr/bin/swiftc "$work/main.swift" menu/desk.swift menu/usage.swift shared/peer_link.swift -o "$work/desk_link"
 printf 'role = receiver\nport = 47890\nsecret = desk-link-test\n' > "$work/receiver.conf"
 printf 'role = sender\npeer_host = 127.0.0.1\nport = 47890\nsecret = desk-link-test\ntimeout_ms = 500\n' > "$work/sender.conf"
 printf 'board_url = http://127.0.0.1:47891\n' >> "$work/sender.conf"
