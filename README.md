@@ -195,7 +195,7 @@ live in `~/.config/kobe-workstation/mouse.conf`, one copy per Mac:
 ```
 back         = key:cmd+c
 mode_shift   = oskey:cmd+ctrl+shift+4
-middle_tap   = oskey:ctrl+up        # wheel click
+middle_tap   = none                 # wheel click alone does nothing
 middle_left  = oskey:ctrl+right     # hold the wheel click and move left
 dpi.b042     = 1900                 # pointer resolution for one model
 haptic_tap   = view:desktops        # MX Master 4 thumb panel
