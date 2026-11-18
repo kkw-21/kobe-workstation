@@ -71,6 +71,13 @@ private func quickSelect(_ display: String, _ screen: CGDirectDisplayID, _ space
     return true
 }
 
+private func displayNumber(_ display:String) -> CGDirectDisplayID? {
+    NSScreen.screens.compactMap { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }.first { number in
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue() else { return false }
+        return CFUUIDCreateString(nil, uuid) as String == display
+    }
+}
+
 // Called on the AppKit thread. Verify both the physical display and the Space identity
 // again after Mission Control opens: a Space may move while the animation runs.
 func selectDesktop(_ display: String, _ space: String) -> String {
@@ -85,10 +92,7 @@ func selectDesktop(_ display: String, _ space: String) -> String {
     }
     guard let dockApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return "dock" }
     let dock = AXUIElementCreateApplication(dockApp.processIdentifier)
-    let screen = NSScreen.screens.compactMap { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }.first { number in
-        guard let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue() else { return false }
-        return CFUUIDCreateString(nil, uuid) as String == display
-    }
+    let screen = displayNumber(display)
     guard let screen else { return "missing" }
     let opened = child(dock, "mc") == nil
     let version = ProcessInfo.processInfo.operatingSystemVersion
@@ -124,6 +128,9 @@ private func readPeer() -> [String: Any]? {
 }
 
 func switchFromBoard(_ side: String, _ machine: String, _ display: String, _ space: String) -> [String: Any] {
+    if space == "create" || space.contains("/") {
+        return boardAction(side, machine, display, space)
+    }
     let remote = side == "peer"
     func read() -> [String:Any]? { remote ? readPeer() : deskRead() }
     func target(_ reading: [String:Any]) -> [String:Any]? {
@@ -191,11 +198,241 @@ enum BoardSpaceInbox {
             let request = Request(side:"local",machine:machine,display:display,space:space,created:Date())
             try JSONEncoder().encode(request).write(to:path,options:.atomic)
             DistributedNotificationCenter.default().postNotificationName(signal,object:id,userInfo:nil,deliverImmediately:true)
-            for _ in 0..<180 {
+            for _ in 0..<600 {
                 if let data = try? Data(contentsOf:reply), let result = try JSONSerialization.jsonObject(with:data) as? [String:Any] { return result }
                 Thread.sleep(forTimeInterval:0.05)
             }
         } catch { return ["error":"ipc"] }
         return ["error":"ipc"]
     }
+}
+
+private func createDesktop(_ display:String, _ screen:CGDirectDisplayID) -> String {
+    let before = Set(liveSpaces(display).compactMap { $0["uuid"] as? String })
+    guard !before.isEmpty, let pid = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first?.processIdentifier else { return "missing" }
+    let dock = AXUIElementCreateApplication(pid)
+    let opened = child(dock,"mc") == nil
+    if opened {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath:"/usr/bin/open")
+        proc.arguments = ["-a","Mission Control"]
+        do { try proc.run(); proc.waitUntilExit() } catch { return "dock" }
+    }
+    defer {
+        if opened, child(dock,"mc") != nil {
+            DistributedNotificationCenter.default().postNotificationName(Notification.Name("com.apple.expose.awake"),object:nil,userInfo:nil,deliverImmediately:true)
+        }
+    }
+    for _ in 0..<30 {
+        Thread.sleep(forTimeInterval:0.07)
+        guard let mc = child(dock,"mc"), let section = children(mc).first(where:{ (attribute($0,"AXDisplayID") as? NSNumber)?.uint32Value == screen }),
+              let spaces = child(section,"mc.spaces"), let add = child(spaces,"mc.spaces.add") else { continue }
+        guard AXUIElementPerformAction(add,kAXPressAction as CFString) == .success else { return "create-failed" }
+        for _ in 0..<40 {
+            Thread.sleep(forTimeInterval:0.06)
+            let added = liveSpaces(display).compactMap { $0["uuid"] as? String }.filter { !before.contains($0) }
+            if added.count == 1 { return "created:" + added[0] }
+        }
+        return "unconfirmed"
+    }
+    return "create-failed"
+}
+
+@_silgen_name("_AXUIElementGetWindow") private func windowNumber(_ el:AXUIElement,_ id:UnsafeMutablePointer<CGWindowID>) -> AXError
+private func windowID(_ el:AXUIElement) -> CGWindowID? {
+    var id:CGWindowID = 0
+    return windowNumber(el,&id) == .success && id != 0 ? id : nil
+}
+
+private func center(_ el:AXUIElement) -> CGPoint? {
+    guard let p = attribute(el,"AXPosition"), let s = attribute(el,"AXSize") else { return nil }
+    var origin = CGPoint.zero, size = CGSize.zero
+    guard AXValueGetValue(unsafeDowncast(p,to:AXValue.self),.cgPoint,&origin),
+          AXValueGetValue(unsafeDowncast(s,to:AXValue.self),.cgSize,&size), size.width > 0 else { return nil }
+    return CGPoint(x:origin.x+size.width/2,y:origin.y+size.height/2)
+}
+
+private func moveViaOverview(_ display:String,_ screen:CGDirectDisplayID,_ space:String,_ title:String) -> Bool {
+    guard let dockPID = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first?.processIdentifier else { return false }
+    let dock = AXUIElementCreateApplication(dockPID)
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath:"/usr/bin/open")
+    proc.arguments = ["-a","Mission Control"]
+    do { try proc.run();proc.waitUntilExit() } catch { return false }
+    defer {
+        if child(dock,"mc") != nil {
+            DistributedNotificationCenter.default().postNotificationName(Notification.Name("com.apple.expose.awake"),object:nil,userInfo:nil,deliverImmediately:true)
+        }
+    }
+    Thread.sleep(forTimeInterval:0.5)
+    guard let mc = child(dock,"mc"), let section = children(mc).first(where:{ (attribute($0,"AXDisplayID") as? NSNumber)?.uint32Value == screen }),
+          let spaces = child(section,"mc.spaces"), let list = child(spaces,"mc.spaces.list"),
+          let group = child(section,"mc.windows") else { return false }
+    let thumbnails = children(group).filter { attribute($0,"AXTitle") as? String == title }
+    let live = liveSpaces(display)
+    guard thumbnails.count == 1, let start = center(thumbnails[0]), children(list).count == live.count,
+          let index = live.firstIndex(where:{ $0["uuid"] as? String == space }) else { return false }
+    let previous = CGEvent(source:nil)?.location
+    defer { if let previous { CGWarpMouseCursorPosition(previous) } }
+    func mouse(_ type:CGEventType,_ point:CGPoint) {
+        CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:.left)?.post(tap:.cghidEventTap)
+        Thread.sleep(forTimeInterval:0.04)
+    }
+    mouse(.mouseMoved,start)
+    mouse(.leftMouseDown,start)
+    var position = start
+    defer { mouse(.leftMouseUp,position) }
+    let items = children(list)
+    guard items.indices.contains(index), var end = center(items[index]) else { return false }
+    for i in 1...20 {
+        if i == 18 {
+            Thread.sleep(forTimeInterval:0.25)
+            let items = children(list)
+            guard items.indices.contains(index), let updated = center(items[index]) else { return false }
+            end = updated
+        }
+        let t = CGFloat(i)/20
+        position = CGPoint(x:start.x+(end.x-start.x)*t,y:start.y+(end.y-start.y)*t)
+        mouse(.leftMouseDragged,position)
+    }
+    Thread.sleep(forTimeInterval:0.25)
+    return true
+}
+
+@_silgen_name("CGSCopySpacesForWindows") private func windowSpaces(_ connection:Int32,_ mask:Int32,_ windows:CFArray) -> CFArray
+@_silgen_name("CGSMainConnectionID") private func boardConnection() -> Int32
+
+private func newChat(_ kind:String,_ display:String,_ screen:CGDirectDisplayID,_ space:String) -> String {
+    guard let target = liveSpaces(display).first(where: { $0["uuid"] as? String == space }) else { return "missing" }
+    guard target["fullscreen"] as? Bool != true else { return "fullscreen" }
+    let bundle = kind == "claude" ? "com.anthropic.claudefordesktop" : "com.openai.codex"
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else { return "not-installed" }
+    let selected = selectDesktop(display,space)
+    guard ["ok","requested"].contains(selected) else { return selected }
+    func current() -> Bool { liveSpaces(display).contains { $0["current"] as? Bool == true && $0["uuid"] as? String == space } }
+    for _ in 0..<30 where !current() { Thread.sleep(forTimeInterval:0.05) }
+    guard current() else { return "unconfirmed" }
+    if NSRunningApplication.runningApplications(withBundleIdentifier:bundle).isEmpty {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        NSWorkspace.shared.openApplication(at:url,configuration:config)
+    }
+    for _ in 0..<60 {
+        Thread.sleep(forTimeInterval:0.1)
+        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first?.processIdentifier else { continue }
+        let app = AXUIElementCreateApplication(pid)
+        guard let menuBar = attribute(app,"AXMenuBar") else { continue }
+        let menus = children(unsafeDowncast(menuBar,to:AXUIElement.self))
+        func menuItem(_ titles:[String]) -> AXUIElement? {
+            menus.flatMap({ children($0) }).flatMap({ children($0) }).first { titles.contains(attribute($0,"AXTitle") as? String ?? "") }
+        }
+        if kind == "claude", menuItem(["New Chat","新建聊天","新对话"]) == nil, let chatMode = menuItem(["Claude"]) {
+            AXUIElementPerformAction(chatMode,kAXPressAction as CFString)
+            continue
+        }
+        let titles = kind == "claude" ? ["New Chat","新建聊天","新对话"] : ["New Window","新建窗口","新窗口"]
+        guard let item = menuItem(titles) else { continue }
+        func windows() -> [AXUIElement] { attribute(app,"AXWindows") as? [AXUIElement] ?? [] }
+        // Include off-Space windows even if AX does not currently enumerate them.
+        let existing = (CGWindowListCopyWindowInfo(.optionAll,kCGNullWindowID) as? [[String:Any]] ?? []).filter { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid }
+        let before = Set(existing.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
+        guard AXUIElementPerformAction(item,kAXPressAction as CFString) == .success else { return "app-command" }
+        for _ in 0..<60 {
+            Thread.sleep(forTimeInterval:0.08)
+            let focused = attribute(app,"AXFocusedWindow").map { unsafeDowncast($0,to:AXUIElement.self) }
+            let candidate = kind == "claude" ? focused : windows().first(where:{ attribute($0,"AXSubrole") as? String == "AXStandardWindow" && windowID($0).map { !before.contains($0) } == true })
+            guard let window = candidate, let id = windowID(window) else { continue }
+            let bounds = CGDisplayBounds(screen)
+            var pos = CGPoint(x:bounds.minX+28,y:bounds.minY+48)
+            if let value = AXValueCreate(.cgPoint,&pos) { AXUIElementSetAttributeValue(window,kAXPositionAttribute as CFString,value) }
+            Thread.sleep(forTimeInterval:0.15)
+            guard let managed = target["managedID"] as? NSNumber, managed.uint64Value > 0 else { return "missing" }
+            func placed() -> Bool {
+                (windowSpaces(boardConnection(),7,[NSNumber(value:id)] as CFArray) as? [NSNumber] ?? []).contains(managed)
+            }
+            if !placed() {
+                let ids = windowSpaces(boardConnection(),7,[NSNumber(value:id)] as CFArray) as? [NSNumber] ?? []
+                guard let source = liveSpaces(display).first(where:{ ($0["managedID"] as? NSNumber).map(ids.contains) == true }),
+                      let sourceUUID = source["uuid"] as? String, let title = attribute(window,"AXTitle") as? String,
+                      !title.isEmpty else { return "placement" }
+                _ = selectDesktop(display,sourceUUID)
+                NSRunningApplication(processIdentifier:pid)?.activate(options:[])
+                AXUIElementPerformAction(window,kAXRaiseAction as CFString)
+                Thread.sleep(forTimeInterval:0.25)
+                guard moveViaOverview(display,screen,space,title) else { return "placement" }
+            }
+            for _ in 0..<10 where !placed() { Thread.sleep(forTimeInterval:0.05) }
+            guard placed() else { return "placement" }
+            if !current() { _ = selectDesktop(display,space) }
+            for _ in 0..<20 where !current() { Thread.sleep(forTimeInterval:0.05) }
+            guard current(), let info = (CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]])?.first(where:{ ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id }),
+                  let rect = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation:rect),
+                  bounds.contains(CGPoint(x:frame.minX+20,y:frame.minY+20)) else { return "placement" }
+            NSRunningApplication(processIdentifier:pid)?.activate(options:[])
+            AXUIElementPerformAction(window,kAXRaiseAction as CFString)
+            if kind == "codex" {
+                guard let focus = attribute(app,"AXFocusedWindow"),
+                      windowID(unsafeDowncast(focus,to:AXUIElement.self)) == id,
+                      let chat = menuItem(["New Chat","新建聊天","新对话"]),
+                      AXUIElementPerformAction(chat,kAXPressAction as CFString) == .success else { return "app-command" }
+            }
+            return "ok"
+        }
+        return "app-window"
+    }
+    return "app-command"
+}
+
+private func runDesktopAction(_ display:String,_ action:String) -> String {
+    guard let screen = displayNumber(display) else { return "missing" }
+    guard AXIsProcessTrusted() else { return "accessibility" }
+    if action == "create" { return createDesktop(display,screen) }
+    let parts = action.split(separator:"/").map(String.init)
+    guard parts.count == 2, ["claude","codex"].contains(parts[0]) else { return "invalid" }
+    return newChat(parts[0],display,screen,parts[1])
+}
+
+// The authenticated peer listener replies immediately. The sender polls the
+// same operation ID; retransmitted packets never create a second desktop.
+private let actionLock = NSLock()
+nonisolated(unsafe) private var lastAction = (id:"",status:"")
+func handlePeerDesktopAction(_ body:String) -> String {
+    let parts = body.split(separator:":").map(String.init)
+    guard let id = parts.first, UUID(uuidString:id) != nil else { return "invalid" }
+    actionLock.lock()
+    defer { actionLock.unlock() }
+    if lastAction.id == id { return lastAction.status }
+    guard parts.count == 3, UUID(uuidString:parts[1]) != nil else { return "missing" }
+    if lastAction.status == "running" { return "busy" }
+    lastAction = (id,"running")
+    DispatchQueue.main.async {
+        let result = runDesktopAction(parts[1],parts[2])
+        actionLock.lock(); lastAction = (id,result); actionLock.unlock()
+    }
+    return "running"
+}
+
+private func boardAction(_ side:String,_ machine:String,_ display:String,_ action:String) -> [String:Any] {
+    let local = side == "local"
+    var status:String
+    if local {
+        guard machine == deskMachineName() else { return ["error":"missing"] }
+        status = runDesktopAction(display,action)
+    } else {
+        guard let first = readPeer(), first["machine"] as? String == machine else { return ["error":"offline"] }
+        guard first["desktopActions"] as? Int == 1 else { return ["error":"upgrade"] }
+        let id = UUID().uuidString
+        guard let reply = PeerSender.shared.request(type:"desktop-action",body:"\(id):\(display):\(action)",attempts:3) else { return ["error":"offline"] }
+        status = reply
+        for _ in 0..<110 {
+            if status != "running" { break }
+            Thread.sleep(forTimeInterval:0.16)
+            if let reply = PeerSender.shared.request(type:"desktop-action",body:id) { status = reply }
+        }
+    }
+    guard status == "ok" || status.hasPrefix("created:") else { return ["error":status] }
+    guard var reading = local ? deskRead() : readPeer() else { return ["error":"unconfirmed"] }
+    reading.removeValue(forKey:"usage")
+    reading["local"] = local
+    return ["reading":reading,"created":String(status.dropFirst("created:".count))]
 }

@@ -631,6 +631,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             peerReport = (text, Date())
             exchangeLock.unlock()
         }
+        peerDesktopAction = { peerConfig.role == "receiver" ? handlePeerDesktopAction($0) : "invalid" }
         peerDeskProvider = { deskEncoded() }
         usageStart()
         peerLinkStart { _, _ in }
@@ -918,6 +919,7 @@ if CommandLine.arguments.count == 6, CommandLine.arguments[1] == "--board-space"
     exit(0)
 }
 
+signal(SIGPIPE, SIG_IGN)
 let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.accessory)

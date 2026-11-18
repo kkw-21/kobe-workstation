@@ -61,12 +61,12 @@ func deskRead() -> [String: Any] {
         let current = (entry["Current Space"] as? [String: Any]).flatMap(deskSpaceID)
         display["spaces"] = (entry["Spaces"] as? [[String: Any]] ?? []).compactMap { space -> [String: Any]? in
             guard let uuid = deskSpaceID(space) else { return nil }
-            return ["uuid": uuid, "fullscreen": (space["type"] as? Int ?? 0) != 0, "current": uuid == current]
+            return ["uuid": uuid, "managedID": (space["ManagedSpaceID"] ?? space["id64"]) as? NSNumber ?? 0, "fullscreen": (space["type"] as? Int ?? 0) != 0, "current": uuid == current]
         }
         displays.append(display)
     }
     displays.sort { ($0["x"] as? Int ?? 0, $0["y"] as? Int ?? 0) < ($1["x"] as? Int ?? 0, $1["y"] as? Int ?? 0) }
-    return ["spaceControl": AXIsProcessTrusted(), "machine": deskMachineName(), "rev": installedVersion(), "displays": displays]
+    return ["desktopActions": 1, "spaceControl": AXIsProcessTrusted(), "machine": deskMachineName(), "rev": installedVersion(), "displays": displays]
 }
 
 private let deskLock = NSLock()
