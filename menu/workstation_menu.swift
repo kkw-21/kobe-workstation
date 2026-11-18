@@ -605,7 +605,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let panelItem = NSMenuItem()
     private let badgeDot = NSView()
 
+    private var boardSpaceObserver: NSObjectProtocol?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if isSender { boardSpaceObserver = BoardSpaceInbox.listen() }
         // The two menus exchange status on their own port, beside the bridges.
         peerChannel = 2
         PeerCursorTracker.shared.start()
@@ -911,7 +913,7 @@ if let flag = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.ar
 if CommandLine.arguments.count == 6, CommandLine.arguments[1] == "--board-space" {
     peerChannel = 2
     let a = CommandLine.arguments
-    let result = switchFromBoard(a[2], a[3], a[4], a[5])
+    let result = a[2] == "local" ? BoardSpaceInbox.request(a[3], a[4], a[5]) : switchFromBoard(a[2], a[3], a[4], a[5])
     FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:result))
     exit(0)
 }

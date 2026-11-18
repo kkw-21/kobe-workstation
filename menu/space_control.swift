@@ -95,3 +95,49 @@ func switchFromBoard(_ side: String, _ machine: String, _ display: String, _ spa
     }
     return ["error":"unconfirmed"]
 }
+
+// Run UI actions in the signed menu app that owns the Accessibility grant.
+// The web server's short-lived CLI process only exchanges local request files.
+enum BoardSpaceInbox {
+    static let folder = URL(fileURLWithPath: installDir).appendingPathComponent("BoardSpaceRequests")
+    static let signal = Notification.Name("com.kobe.workstation.board.select-space")
+    static func listen() -> NSObjectProtocol {
+        DistributedNotificationCenter.default().addObserver(forName: signal, object:nil, queue:.main) { note in
+            guard let id = note.object as? String, UUID(uuidString:id) != nil else { return }
+            let path = folder.appendingPathComponent(id)
+            guard let data = try? Data(contentsOf:path),
+                  let request = try? JSONDecoder().decode(Request.self,from:data),
+                  request.side == "local", request.machine == deskMachineName(),
+                  abs(request.created.timeIntervalSinceNow) < 4 else { return }
+            try? FileManager.default.removeItem(at:path)
+            let answer = switchFromBoard(request.side, request.machine, request.display, request.space)
+            if let bytes = try? JSONSerialization.data(withJSONObject:answer) {
+                try? bytes.write(to:path.appendingPathExtension("reply"),options:.atomic)
+            }
+        }
+    }
+    struct Request: Codable {
+        let side, machine, display, space: String
+        let created: Date
+    }
+    static func request(_ machine:String,_ display:String,_ space:String) -> [String:Any] {
+        let id = UUID().uuidString
+        let path = folder.appendingPathComponent(id)
+        let reply = path.appendingPathExtension("reply")
+        defer {
+            try? FileManager.default.removeItem(at:path)
+            try? FileManager.default.removeItem(at:reply)
+        }
+        do {
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            let request = Request(side:"local",machine:machine,display:display,space:space,created:Date())
+            try JSONEncoder().encode(request).write(to:path,options:.atomic)
+            DistributedNotificationCenter.default().postNotificationName(signal,object:id,userInfo:nil,deliverImmediately:true)
+            for _ in 0..<180 {
+                if let data = try? Data(contentsOf:reply), let result = try JSONSerialization.jsonObject(with:data) as? [String:Any] { return result }
+                Thread.sleep(forTimeInterval:0.05)
+            }
+        } catch { return ["error":"ipc"] }
+        return ["error":"ipc"]
+    }
+}
