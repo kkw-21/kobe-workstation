@@ -27,7 +27,12 @@ func selectDesktop(_ display: String, _ space: String) -> String {
     let initial = liveSpaces(display)
     guard let target = initial.first(where: { $0["uuid"] as? String == space }) else { return "missing" }
     if target["current"] as? Bool == true { return "ok" }
-    guard AXIsProcessTrusted() else { return "accessibility" }
+    guard AXIsProcessTrusted() else {
+        if let pane = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(pane)
+        }
+        return "accessibility"
+    }
     guard let dockApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return "dock" }
     let dock = AXUIElementCreateApplication(dockApp.processIdentifier)
     let screen = NSScreen.screens.compactMap { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }.first { number in
@@ -82,6 +87,7 @@ func switchFromBoard(_ side: String, _ machine: String, _ display: String, _ spa
             // A typed payload on the menu's authenticated status exchange. Unknown
             // menus are excluded by the capability check above.
             guard PeerSender.shared.request(type:"stat", body:"select-space:\(display):\(space)", attempts:3) != nil else { return ["error":"offline"] }
+            if !access { return ["error":"accessibility"] }
         } else { status = selectDesktop(display, space) }
     }
     guard ["ok","requested"].contains(status) else { return ["error":status] }
