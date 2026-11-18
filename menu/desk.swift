@@ -28,6 +28,14 @@ func deskMachineName() -> String {
     return raw.replacingOccurrences(of: #"\s*\(\d+\)$"#, with: "", options: .regularExpression)
 }
 
+// The first ordinary desktop can have an empty UUID. WindowServer supplies
+// the same managed ID in Spaces and Current Space for that desktop.
+private func deskSpaceID(_ space: [String: Any]) -> String? {
+    if let uuid = space["uuid"] as? String, !uuid.isEmpty { return uuid }
+    guard let id = (space["ManagedSpaceID"] ?? space["id64"]) as? NSNumber else { return nil }
+    return "managed-\(id.stringValue)"
+}
+
 /// One reading of this Mac. Main thread only (NSScreen). Coordinates are
 /// AppKit's: points, y growing upward, origin at the main display.
 func deskRead() -> [String: Any] {
@@ -50,9 +58,9 @@ func deskRead() -> [String: Any] {
         var id = entry["Display Identifier"] as? String ?? ""
         if id == "Main" { id = mainUUID }
         guard var display = screens[id] else { continue }   // not connected right now
-        let current = (entry["Current Space"] as? [String: Any])?["uuid"] as? String
+        let current = (entry["Current Space"] as? [String: Any]).flatMap(deskSpaceID)
         display["spaces"] = (entry["Spaces"] as? [[String: Any]] ?? []).compactMap { space -> [String: Any]? in
-            guard let uuid = space["uuid"] as? String, !uuid.isEmpty else { return nil }
+            guard let uuid = deskSpaceID(space) else { return nil }
             return ["uuid": uuid, "fullscreen": (space["type"] as? Int ?? 0) != 0, "current": uuid == current]
         }
         displays.append(display)
@@ -80,9 +88,19 @@ private func deskLocalReading() -> Data? {
     return deskLocal
 }
 
-/// Receiver: the answer to a "desk" request. Base64, so it has no space, and
-/// short enough for one UDP datagram (macOS sends at most 9216 bytes).
+/// Read on the main thread even when called by the UDP listener. Give the
+/// listener a bounded wait if the UI is busy. A timeout yields no reading.
 func deskEncoded() -> String {
+    if Thread.isMainThread {
+        deskRefresh()
+    } else {
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            deskRefresh()
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + .milliseconds(peerConfig.timeoutMs)) == .success else { return "-" }
+    }
     guard let text = deskLocalReading()?.base64EncodedString(), text.count < 8000 else { return "-" }
     return text
 }
