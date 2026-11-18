@@ -16,7 +16,7 @@ label="com.kobe.workstation.menu"
 echo "==> Building"
 /bin/mkdir -p .build/menu
 /bin/cp menu/workstation_menu.swift .build/menu/main.swift
-/usr/bin/swiftc .build/menu/main.swift menu/desk.swift menu/usage.swift shared/peer_link.swift -o ".build/$binary"
+/usr/bin/swiftc .build/menu/main.swift menu/desk.swift menu/usage.swift menu/space_control.swift shared/peer_link.swift -o ".build/$binary"
 
 echo "==> Installing $app_dir"
 /bin/mkdir -p "$app_dir/Contents/MacOS"

@@ -615,6 +615,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return localEncoded
         }
         peerStatusReceived = { text in
+            if text.hasPrefix("select-space:") {
+                let parts = text.split(separator: ":").map(String.init)
+                guard peerConfig.role == "receiver", parts.count == 3, UUID(uuidString: parts[1]) != nil else { return }
+                let deadline = ProcessInfo.processInfo.systemUptime + 1
+                DispatchQueue.main.async {
+                    guard ProcessInfo.processInfo.systemUptime <= deadline else { return }
+                    _ = selectDesktop(parts[1], parts[2])
+                }
+                return
+            }
             exchangeLock.lock()
             peerReport = (text, Date())
             exchangeLock.unlock()
@@ -895,6 +905,14 @@ if let flag = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.ar
        let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
         try? png.write(to: URL(fileURLWithPath: CommandLine.arguments[flag + 1] + ".icon.png"))
     }
+    exit(0)
+}
+
+if CommandLine.arguments.count == 6, CommandLine.arguments[1] == "--board-space" {
+    peerChannel = 2
+    let a = CommandLine.arguments
+    let result = switchFromBoard(a[2], a[3], a[4], a[5])
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:result))
     exit(0)
 }
 

@@ -1,0 +1,97 @@
+// Switch the selected physical display through the Dock's Mission Control accessibility controls.
+import AppKit
+import ApplicationServices
+
+private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+    return value
+}
+
+private func children(_ element: AXUIElement) -> [AXUIElement] {
+    attribute(element, "AXChildren") as? [AXUIElement] ?? []
+}
+
+private func child(_ element: AXUIElement, _ id: String) -> AXUIElement? {
+    children(element).first { attribute($0, "AXIdentifier") as? String == id }
+}
+
+private func liveSpaces(_ display: String) -> [[String: Any]] {
+    let screens = deskRead()["displays"] as? [[String: Any]] ?? []
+    return screens.first { $0["uuid"] as? String == display }?["spaces"] as? [[String: Any]] ?? []
+}
+
+// Called on the AppKit thread. Verify both the physical display and the Space identity
+// again after Mission Control opens: a Space may move while the animation runs.
+func selectDesktop(_ display: String, _ space: String) -> String {
+    let initial = liveSpaces(display)
+    guard let target = initial.first(where: { $0["uuid"] as? String == space }) else { return "missing" }
+    if target["current"] as? Bool == true { return "ok" }
+    guard AXIsProcessTrusted() else { return "accessibility" }
+    guard let dockApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return "dock" }
+    let dock = AXUIElementCreateApplication(dockApp.processIdentifier)
+    let screen = NSScreen.screens.compactMap { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }.first { number in
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue() else { return false }
+        return CFUUIDCreateString(nil, uuid) as String == display
+    }
+    guard let screen else { return "missing" }
+    let opened = child(dock, "mc") == nil
+    if opened {
+        let app = Process()
+        app.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        app.arguments = ["-a", "Mission Control"]
+        do { try app.run(); app.waitUntilExit() } catch { return "dock" }
+    }
+    Thread.sleep(forTimeInterval: 0.45)
+    for _ in 0..<24 {
+        Thread.sleep(forTimeInterval: 0.075)
+        guard let mc = child(dock, "mc"),
+              let section = children(mc).first(where: { (attribute($0, "AXDisplayID") as? NSNumber)?.uint32Value == screen }),
+              let spaces = child(section, "mc.spaces"), let list = child(spaces, "mc.spaces.list") else { continue }
+        let items = children(list)
+        let reading = liveSpaces(display)
+        guard items.count == reading.count, let index = reading.firstIndex(where: { $0["uuid"] as? String == space }) else { continue }
+        if AXUIElementPerformAction(items[index], kAXPressAction as CFString) == .success { return "requested" }
+    }
+    if opened, child(dock, "mc") != nil {
+        DistributedNotificationCenter.default().postNotificationName(Notification.Name("com.apple.expose.awake"), object:nil, userInfo:nil, deliverImmediately:true)
+    }
+    return "mission-control"
+}
+
+private func readPeer() -> [String: Any]? {
+    guard let reply = PeerSender.shared.request(type: "desk", body: "-", attempts: 3),
+          let data = Data(base64Encoded: reply) else { return nil }
+    return (try? JSONSerialization.jsonObject(with:data)) as? [String: Any]
+}
+
+func switchFromBoard(_ side: String, _ machine: String, _ display: String, _ space: String) -> [String: Any] {
+    let remote = side == "peer"
+    func read() -> [String:Any]? { remote ? readPeer() : deskRead() }
+    func target(_ reading: [String:Any]) -> [String:Any]? {
+        guard reading["machine"] as? String == machine, let displays = reading["displays"] as? [[String:Any]],
+              let spaces = displays.first(where: { $0["uuid"] as? String == display })?["spaces"] as? [[String:Any]] else { return nil }
+        return spaces.first { $0["uuid"] as? String == space }
+    }
+    guard let first = read(), let found = target(first) else { return ["error":"missing"] }
+    var status = "ok"
+    if found["current"] as? Bool != true {
+        if remote {
+            guard let access = first["spaceControl"] as? Bool else { return ["error":"upgrade"] }
+            guard access else { return ["error":"accessibility"] }
+            // A typed payload on the menu's authenticated status exchange. Unknown
+            // menus are excluded by the capability check above.
+            guard PeerSender.shared.request(type:"stat", body:"select-space:\(display):\(space)", attempts:3) != nil else { return ["error":"offline"] }
+        } else { status = selectDesktop(display, space) }
+    }
+    guard ["ok","requested"].contains(status) else { return ["error":status] }
+    for _ in 0..<24 {
+        if var reading = read(), target(reading)?["current"] as? Bool == true {
+            reading.removeValue(forKey:"usage")
+            reading["local"] = !remote
+            return ["reading":reading]
+        }
+        Thread.sleep(forTimeInterval:0.12)
+    }
+    return ["error":"unconfirmed"]
+}
