@@ -83,7 +83,6 @@ func switchFromBoard(_ side: String, _ machine: String, _ display: String, _ spa
     if found["current"] as? Bool != true {
         if remote {
             guard let access = first["spaceControl"] as? Bool else { return ["error":"upgrade"] }
-            guard access else { return ["error":"accessibility"] }
             // A typed payload on the menu's authenticated status exchange. Unknown
             // menus are excluded by the capability check above.
             guard PeerSender.shared.request(type:"stat", body:"select-space:\(display):\(space)", attempts:3) != nil else { return ["error":"offline"] }
