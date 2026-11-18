@@ -21,6 +21,56 @@ private func liveSpaces(_ display: String) -> [[String: Any]] {
     return screens.first { $0["uuid"] as? String == display }?["spaces"] as? [[String: Any]] ?? []
 }
 
+// macOS 26.6 Dock-swipe fields, as documented by noswoosh (MIT, see
+// licenses/noswoosh.txt). The Dock routes the gesture to the pointer's display.
+private func flickSpace(direction: Int, at point: CGPoint) -> Bool {
+    func field(_ n: UInt32) -> CGEventField { CGEventField(rawValue:n)! }
+    let events = [1, 2, 4].compactMap { phase -> CGEvent? in
+        guard let event = CGEvent(source:nil) else { return nil }
+        event.location = point
+        event.setIntegerValueField(field(55), value:30)   // Dock control event
+        event.setIntegerValueField(field(110), value:23)  // Dock swipe
+        event.setIntegerValueField(field(123), value:1)   // horizontal
+        event.setIntegerValueField(field(132), value:Int64(phase))
+        event.setDoubleValueField(field(124), value:0.0001 * Double(direction))
+        event.setDoubleValueField(field(129), value:2000 * Double(direction))
+        event.setDoubleValueField(field(130), value:2000 * Double(direction))
+        return event
+    }
+    guard events.count == 3 else { return false }
+    events.forEach { $0.post(tap:.cgSessionEventTap) }
+    return true
+}
+
+private func quickSelect(_ display: String, _ screen: CGDirectDisplayID, _ space: String) -> Bool {
+    let bounds = CGDisplayBounds(screen)
+    guard let original = CGEvent(source:nil)?.location else { return false }
+    let moved = !bounds.contains(original)
+    let point = moved ? CGPoint(x:bounds.midX,y:bounds.midY) : original
+    if moved && CGWarpMouseCursorPosition(point) != .success { return false }
+    defer {
+        if moved, CGEvent(source:nil)?.location == point { CGWarpMouseCursorPosition(original) }
+    }
+    let spaces = liveSpaces(display)
+    guard var index = spaces.firstIndex(where: { $0["current"] as? Bool == true }),
+          let destination = spaces.firstIndex(where: { $0["uuid"] as? String == space }) else { return false }
+    let step = destination > index ? 1 : -1
+    while index != destination {
+        guard let cursor = CGEvent(source:nil)?.location, bounds.contains(cursor),
+              flickSpace(direction:step, at:cursor) else { return false }
+        index += step
+        let expected = spaces[index]["uuid"] as? String
+        var arrived = false
+        for _ in 0..<40 {
+            Thread.sleep(forTimeInterval:0.012)
+            let current = liveSpaces(display).first { $0["current"] as? Bool == true }
+            if current?["uuid"] as? String == expected { arrived = true; break }
+        }
+        if !arrived { return false }
+    }
+    return true
+}
+
 // Called on the AppKit thread. Verify both the physical display and the Space identity
 // again after Mission Control opens: a Space may move while the animation runs.
 func selectDesktop(_ display: String, _ space: String) -> String {
@@ -41,6 +91,9 @@ func selectDesktop(_ display: String, _ space: String) -> String {
     }
     guard let screen else { return "missing" }
     let opened = child(dock, "mc") == nil
+    let version = ProcessInfo.processInfo.operatingSystemVersion
+    if opened && version.majorVersion == 26 && version.minorVersion >= 6,
+       quickSelect(display, screen, space) { return "requested" }
     if opened {
         let app = Process()
         app.executableURL = URL(fileURLWithPath: "/usr/bin/open")
