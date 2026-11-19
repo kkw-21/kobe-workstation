@@ -66,7 +66,7 @@ func deskRead() -> [String: Any] {
         displays.append(display)
     }
     displays.sort { ($0["x"] as? Int ?? 0, $0["y"] as? Int ?? 0) < ($1["x"] as? Int ?? 0, $1["y"] as? Int ?? 0) }
-    return ["desktopActions": 1, "spaceControl": AXIsProcessTrusted(), "machine": deskMachineName(), "rev": installedVersion(), "displays": displays]
+    return ["snapshotVersion": 1, "desktopActions": 1, "spaceControl": AXIsProcessTrusted(), "machine": deskMachineName(), "rev": installedVersion(), "displays": displays]
 }
 
 private let deskLock = NSLock()

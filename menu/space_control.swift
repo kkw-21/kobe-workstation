@@ -1,6 +1,7 @@
 // Switch the selected physical display through the Dock's Mission Control accessibility controls.
 import AppKit
 import ApplicationServices
+import ScreenCaptureKit
 
 private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
@@ -409,8 +410,42 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
     return "app-command"
 }
 
+@available(macOS 14.0, *)
+private func desktopSnapshot(_ display:String,_ screen:CGDirectDisplayID,_ space:String,_ requestAccess:Bool) -> String {
+    func matches() -> Bool { liveSpaces(display).contains { $0["uuid"] as? String == space && $0["current"] as? Bool == true } }
+    guard matches() else { return "inactive" }
+    guard CGPreflightScreenCaptureAccess() || (requestAccess && CGRequestScreenCaptureAccess()) else { return "recording" }
+    let done = DispatchSemaphore(value:0)
+    var result = "capture"
+    SCShareableContent.getExcludingDesktopWindows(false,onScreenWindowsOnly:true) { content,_ in
+        guard let selected = content?.displays.first(where:{ $0.displayID == screen }) else { done.signal(); return }
+        let config = SCStreamConfiguration()
+        config.width = 256
+        config.height = max(1, Int(Double(selected.height) * 256 / Double(max(1,selected.width))))
+        config.showsCursor = false
+        SCScreenshotManager.captureImage(contentFilter:SCContentFilter(display:selected,excludingWindows:[]),configuration:config) { image,_ in
+            defer { done.signal() }
+            guard let image else { return }
+            let bitmap = NSBitmapImageRep(cgImage:image)
+            for quality in [0.45,0.25,0.1] {
+                if let jpeg = bitmap.representation(using:.jpeg,properties:[.compressionFactor:quality]), jpeg.count <= 9000 {
+                    result = "jpeg:" + jpeg.base64EncodedString()
+                    break
+                }
+            }
+        }
+    }
+    guard done.wait(timeout:.now()+3) == .success else { return "capture" }
+    return matches() ? result : "inactive"
+}
+
 private func runDesktopAction(_ display:String,_ action:String) -> String {
     guard let screen = displayNumber(display) else { return "missing" }
+    let preview = action.split(separator:"/").map(String.init)
+    if preview.count == 2, ["snapshot","snapshot-request"].contains(preview[0]) {
+        if #available(macOS 14.0, *) { return desktopSnapshot(display,screen,preview[1],preview[0] == "snapshot-request") }
+        return "unsupported"
+    }
     guard AXIsProcessTrusted() else { return "accessibility" }
     if action == "create" { return createDesktop(display,screen) }
     let parts = action.split(separator:"/").map(String.init)
@@ -446,6 +481,7 @@ private func boardAction(_ side:String,_ machine:String,_ display:String,_ actio
         status = runDesktopAction(display,action)
     } else {
         guard let first = readPeer(), first["machine"] as? String == machine else { return ["error":"offline"] }
+        if action.hasPrefix("snapshot"), first["snapshotVersion"] as? Int != 1 { return ["error":"upgrade"] }
         guard first["desktopActions"] as? Int == 1 else { return ["error":"upgrade"] }
         let id = UUID().uuidString
         guard let reply = PeerSender.shared.request(type:"desktop-action",body:"\(id):\(display):\(action)",attempts:3) else { return ["error":"offline"] }
@@ -456,6 +492,7 @@ private func boardAction(_ side:String,_ machine:String,_ display:String,_ actio
             if let reply = PeerSender.shared.request(type:"desktop-action",body:id) { status = reply }
         }
     }
+    if action.hasPrefix("snapshot"), status.hasPrefix("jpeg:") { return ["jpeg":String(status.dropFirst(5))] }
     guard status == "ok" || status.hasPrefix("created:") else { return ["error":status] }
     guard var reading = local ? deskRead() : readPeer() else { return ["error":"unconfirmed"] }
     reading.removeValue(forKey:"usage")
