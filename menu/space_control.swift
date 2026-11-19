@@ -16,6 +16,28 @@ private func child(_ element: AXUIElement, _ id: String) -> AXUIElement? {
     children(element).first { attribute($0, "AXIdentifier") as? String == id }
 }
 
+// Newer macOS exposes mc.display on WindowManager, older versions under Dock's mc.
+private func overviewSections(_ dock: AXUIElement) -> [AXUIElement] {
+    let manager = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager")
+        .first.map { AXUIElementCreateApplication($0.processIdentifier) }
+    let modern = manager.map(children) ?? []
+    let legacy = child(dock, "mc").map(children) ?? []
+    return (modern + legacy).filter { attribute($0, "AXIdentifier") as? String == "mc.display" || attribute($0, "AXDisplayID") != nil }
+}
+private func overviewOpen(_ dock: AXUIElement) -> Bool { child(dock, "mc") != nil || !overviewSections(dock).isEmpty }
+private func overviewSection(_ dock: AXUIElement, _ screen: CGDirectDisplayID) -> AXUIElement? {
+    overviewSections(dock).first { (attribute($0, "AXDisplayID") as? NSNumber)?.uint32Value == screen }
+}
+// Mission Control is a toggle; the expose.awake notification no longer closes it on macOS 27.
+private func closeOverview(_ dock: AXUIElement) {
+    guard overviewOpen(dock) else { return }
+    if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Mission Control.app"), configuration: .init())
+    } else {
+        DistributedNotificationCenter.default().postNotificationName(Notification.Name("com.apple.expose.awake"), object:nil, userInfo:nil, deliverImmediately:true)
+    }
+}
+
 private func liveSpaces(_ display: String) -> [[String: Any]] {
     let screens = deskRead()["displays"] as? [[String: Any]] ?? []
     return screens.first { $0["uuid"] as? String == display }?["spaces"] as? [[String: Any]] ?? []
@@ -94,7 +116,7 @@ func selectDesktop(_ display: String, _ space: String) -> String {
     let dock = AXUIElementCreateApplication(dockApp.processIdentifier)
     let screen = displayNumber(display)
     guard let screen else { return "missing" }
-    let opened = child(dock, "mc") == nil
+    let opened = !overviewOpen(dock)
     let version = ProcessInfo.processInfo.operatingSystemVersion
     if opened && version.majorVersion == 26 && version.minorVersion >= 6,
        quickSelect(display, screen, space) { return "requested" }
@@ -107,17 +129,14 @@ func selectDesktop(_ display: String, _ space: String) -> String {
     Thread.sleep(forTimeInterval: 0.45)
     for _ in 0..<24 {
         Thread.sleep(forTimeInterval: 0.075)
-        guard let mc = child(dock, "mc"),
-              let section = children(mc).first(where: { (attribute($0, "AXDisplayID") as? NSNumber)?.uint32Value == screen }),
+        guard let section = overviewSection(dock, screen),
               let spaces = child(section, "mc.spaces"), let list = child(spaces, "mc.spaces.list") else { continue }
         let items = children(list)
         let reading = liveSpaces(display)
         guard items.count == reading.count, let index = reading.firstIndex(where: { $0["uuid"] as? String == space }) else { continue }
         if AXUIElementPerformAction(items[index], kAXPressAction as CFString) == .success { return "requested" }
     }
-    if opened, child(dock, "mc") != nil {
-        DistributedNotificationCenter.default().postNotificationName(Notification.Name("com.apple.expose.awake"), object:nil, userInfo:nil, deliverImmediately:true)
-    }
+    if opened { closeOverview(dock) }
     return "mission-control"
 }
 
@@ -211,21 +230,17 @@ private func createDesktop(_ display:String, _ screen:CGDirectDisplayID) -> Stri
     let before = Set(liveSpaces(display).compactMap { $0["uuid"] as? String })
     guard !before.isEmpty, let pid = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first?.processIdentifier else { return "missing" }
     let dock = AXUIElementCreateApplication(pid)
-    let opened = child(dock,"mc") == nil
+    let opened = !overviewOpen(dock)
     if opened {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath:"/usr/bin/open")
         proc.arguments = ["-a","Mission Control"]
         do { try proc.run(); proc.waitUntilExit() } catch { return "dock" }
     }
-    defer {
-        if opened, child(dock,"mc") != nil {
-            DistributedNotificationCenter.default().postNotificationName(Notification.Name("com.apple.expose.awake"),object:nil,userInfo:nil,deliverImmediately:true)
-        }
-    }
+    defer { if opened { closeOverview(dock) } }
     for _ in 0..<30 {
         Thread.sleep(forTimeInterval:0.07)
-        guard let mc = child(dock,"mc"), let section = children(mc).first(where:{ (attribute($0,"AXDisplayID") as? NSNumber)?.uint32Value == screen }),
+        guard let section = overviewSection(dock,screen),
               let spaces = child(section,"mc.spaces"), let add = child(spaces,"mc.spaces.add") else { continue }
         guard AXUIElementPerformAction(add,kAXPressAction as CFString) == .success else { return "create-failed" }
         for _ in 0..<40 {
@@ -259,16 +274,12 @@ private func moveViaOverview(_ display:String,_ screen:CGDirectDisplayID,_ space
     proc.executableURL = URL(fileURLWithPath:"/usr/bin/open")
     proc.arguments = ["-a","Mission Control"]
     do { try proc.run();proc.waitUntilExit() } catch { return false }
-    defer {
-        if child(dock,"mc") != nil {
-            DistributedNotificationCenter.default().postNotificationName(Notification.Name("com.apple.expose.awake"),object:nil,userInfo:nil,deliverImmediately:true)
-        }
-    }
+    defer { closeOverview(dock) }
     Thread.sleep(forTimeInterval:0.5)
-    guard let mc = child(dock,"mc"), let section = children(mc).first(where:{ (attribute($0,"AXDisplayID") as? NSNumber)?.uint32Value == screen }),
-          let spaces = child(section,"mc.spaces"), let list = child(spaces,"mc.spaces.list"),
-          let group = child(section,"mc.windows") else { return false }
-    let thumbnails = children(group).filter { attribute($0,"AXTitle") as? String == title }
+    // macOS 27 lists window thumbnails directly under the display section.
+    guard let section = overviewSection(dock,screen),
+          let spaces = child(section,"mc.spaces"), let list = child(spaces,"mc.spaces.list") else { return false }
+    let thumbnails = (child(section,"mc.windows").map(children) ?? children(section)).filter { attribute($0,"AXTitle") as? String == title }
     let live = liveSpaces(display)
     guard thumbnails.count == 1, let start = center(thumbnails[0]), children(list).count == live.count,
           let index = live.firstIndex(where:{ $0["uuid"] as? String == space }) else { return false }
