@@ -227,6 +227,45 @@ enum BoardSpaceInbox {
     }
 }
 
+// The Mission Control thumbnail exposes AXRemoveDesktop for ordinary Spaces.
+private func closeDesktop(_ display:String,_ screen:CGDirectDisplayID,_ uuid:String) -> String {
+    guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first?.processIdentifier else { return "dock" }
+    let dock = AXUIElementCreateApplication(pid)
+    let opened = !overviewOpen(dock)
+    if opened {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath:"/usr/bin/open")
+        proc.arguments = ["-a","Mission Control"]
+        do { try proc.run(); proc.waitUntilExit() } catch { return "dock" }
+    }
+    defer { if opened { closeOverview(dock) } }
+    Thread.sleep(forTimeInterval:0.45)
+    for _ in 0..<24 {
+        let live = liveSpaces(display)
+        guard let index = live.firstIndex(where:{ $0["uuid"] as? String == uuid }) else { return "missing" }
+        guard live[index]["fullscreen"] as? Bool == false,
+              live.filter({ $0["fullscreen"] as? Bool == false }).count > 1 else { return "protected-space" }
+        if let section = overviewSection(dock,screen), let spaces = child(section,"mc.spaces"), let list = child(spaces,"mc.spaces.list") {
+            let items = children(list)
+            if items.count == live.count {
+                var actions:CFArray?
+                AXUIElementCopyActionNames(items[index],&actions)
+                if let remove = (actions as? [String])?.first(where: { $0.contains("RemoveDesktop") }),
+                   AXUIElementPerformAction(items[index],remove as CFString) == .success {
+                    for _ in 0..<40 {
+                        Thread.sleep(forTimeInterval:0.075)
+                        let updated = liveSpaces(display)
+                        if !updated.isEmpty && !updated.contains(where:{ $0["uuid"] as? String == uuid }) { return "ok" }
+                    }
+                    return "unconfirmed"
+                }
+            }
+        }
+        Thread.sleep(forTimeInterval:0.075)
+    }
+    return "close-failed"
+}
+
 private func createDesktop(_ display:String, _ screen:CGDirectDisplayID) -> String {
     let before = Set(liveSpaces(display).compactMap { $0["uuid"] as? String })
     guard !before.isEmpty, let pid = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first?.processIdentifier else { return "missing" }
@@ -459,6 +498,7 @@ private func runDesktopAction(_ display:String,_ action:String) -> String {
     guard AXIsProcessTrusted() else { return "accessibility" }
     if action == "create" { return createDesktop(display,screen) }
     let parts = action.split(separator:"/").map(String.init)
+    if parts.count == 2, parts[0] == "close" { return closeDesktop(display,screen,parts[1]) }
     guard parts.count == 2, ["claude","codex","youtube"].contains(parts[0]) else { return "invalid" }
     return openDesktopApp(parts[0],display,screen,parts[1])
 }
