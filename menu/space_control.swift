@@ -472,7 +472,16 @@ func handlePeerDesktopAction(_ body:String) -> String {
     guard let id = parts.first, UUID(uuidString:id) != nil else { return "invalid" }
     actionLock.lock()
     defer { actionLock.unlock() }
-    if lastAction.id == id { return lastAction.status }
+    if lastAction.id == id {
+        let status = lastAction.status
+        guard status.hasPrefix("jpeg:") else { return status }
+        let payload = status.dropFirst(5)
+        let chunkSize = 896
+        if parts.count == 1 { return "chunks:" + String((payload.count + chunkSize - 1) / chunkSize) }
+        guard parts.count == 3, parts[1] == "part", let index = Int(parts[2]),
+              index >= 0, index < (payload.count + chunkSize - 1) / chunkSize else { return "invalid" }
+        return String(payload.dropFirst(index * chunkSize).prefix(chunkSize))
+    }
     guard parts.count == 3, UUID(uuidString:parts[1]) != nil else { return "missing" }
     if lastAction.status == "running" { return "busy" }
     lastAction = (id,"running")
@@ -500,6 +509,16 @@ private func boardAction(_ side:String,_ machine:String,_ display:String,_ actio
             if status != "running" { break }
             Thread.sleep(forTimeInterval:0.16)
             if let reply = PeerSender.shared.request(type:"desktop-action",body:id) { status = reply }
+        }
+        if action.hasPrefix("snapshot"), status.hasPrefix("chunks:"),
+           let count = Int(status.dropFirst(7)), (1...16).contains(count) {
+            var payload = ""
+            for index in 0..<count {
+                guard let chunk = PeerSender.shared.request(type:"desktop-action",body:"\(id):part:\(index)",attempts:3),
+                      !chunk.isEmpty, chunk.count <= 896 else { return ["error":"offline"] }
+                payload += chunk
+            }
+            status = "jpeg:" + payload
         }
     }
     if action.hasPrefix("snapshot"), status.hasPrefix("jpeg:") { return ["jpeg":String(status.dropFirst(5))] }
