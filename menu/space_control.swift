@@ -426,11 +426,21 @@ private func desktopSnapshot(_ display:String,_ screen:CGDirectDisplayID,_ space
         SCScreenshotManager.captureImage(contentFilter:SCContentFilter(display:selected,excludingWindows:[]),configuration:config) { image,_ in
             defer { done.signal() }
             guard let image else { return }
-            let bitmap = NSBitmapImageRep(cgImage:image)
-            for quality in [0.45,0.25,0.1] {
-                if let jpeg = bitmap.representation(using:.jpeg,properties:[.compressionFactor:quality]), jpeg.count <= 9000 {
-                    result = "jpeg:" + jpeg.base64EncodedString()
-                    break
+            // Leave room for base64 and the authenticated reply inside macOS's
+            // UDP datagram limit, including when a busy desktop compresses poorly.
+            for width in [256,192,128,96] {
+                let height = max(1,image.height * width / max(1,image.width))
+                guard let canvas = CGContext(data:nil,width:width,height:height,bitsPerComponent:8,
+                    bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else { continue }
+                canvas.interpolationQuality = .high
+                canvas.draw(image,in:CGRect(x:0,y:0,width:width,height:height))
+                guard let scaled = canvas.makeImage() else { continue }
+                let bitmap = NSBitmapImageRep(cgImage:scaled)
+                for quality in [0.65,0.4,0.2] {
+                    if let jpeg = bitmap.representation(using:.jpeg,properties:[.compressionFactor:quality]), jpeg.count <= 5900 {
+                        result = "jpeg:" + jpeg.base64EncodedString()
+                        return
+                    }
                 }
             }
         }
