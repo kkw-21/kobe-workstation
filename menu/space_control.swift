@@ -302,10 +302,11 @@ private func moveViaOverview(_ display:String,_ screen:CGDirectDisplayID,_ space
 @_silgen_name("CGSCopySpacesForWindows") private func windowSpaces(_ connection:Int32,_ mask:Int32,_ windows:CFArray) -> CFArray
 @_silgen_name("CGSMainConnectionID") private func boardConnection() -> Int32
 
-private func newChat(_ kind:String,_ display:String,_ screen:CGDirectDisplayID,_ space:String) -> String {
+private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisplayID,_ space:String) -> String {
     guard let target = liveSpaces(display).first(where: { $0["uuid"] as? String == space }) else { return "missing" }
     guard target["fullscreen"] as? Bool != true else { return "fullscreen" }
-    let bundle = kind == "claude" ? "com.anthropic.claudefordesktop" : "com.openai.codex"
+    let bundles = ["claude":"com.anthropic.claudefordesktop","codex":"com.openai.codex","youtube":"com.google.Chrome"]
+    guard let bundle = bundles[kind] else { return "invalid" }
     guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else { return "not-installed" }
     let selected = selectDesktop(display,space)
     guard ["ok","requested"].contains(selected) else { return selected }
@@ -331,12 +332,21 @@ private func newChat(_ kind:String,_ display:String,_ screen:CGDirectDisplayID,_
             continue
         }
         let titles = kind == "claude" ? ["New Chat","新建聊天","新对话"] : ["New Window","新建窗口","新窗口"]
-        guard let item = menuItem(titles) else { continue }
+        let item = menuItem(titles)
+        if kind != "youtube" && item == nil { continue }
         func windows() -> [AXUIElement] { attribute(app,"AXWindows") as? [AXUIElement] ?? [] }
         // Include off-Space windows even if AX does not currently enumerate them.
         let existing = (CGWindowListCopyWindowInfo(.optionAll,kCGNullWindowID) as? [[String:Any]] ?? []).filter { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid }
         let before = Set(existing.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
-        guard AXUIElementPerformAction(item,kAXPressAction as CFString) == .success else { return "app-command" }
+        if kind == "youtube" {
+            guard let executable = Bundle(url:url)?.executableURL else { return "not-installed" }
+            let launcher = Process()
+            launcher.executableURL = executable
+            launcher.arguments = ["--new-window","https://www.youtube.com/"]
+            launcher.standardOutput = FileHandle.nullDevice
+            launcher.standardError = FileHandle.nullDevice
+            do { try launcher.run() } catch { return "app-command" }
+        } else if let item, AXUIElementPerformAction(item,kAXPressAction as CFString) != .success { return "app-command" }
         for _ in 0..<60 {
             Thread.sleep(forTimeInterval:0.08)
             let focused = attribute(app,"AXFocusedWindow").map { unsafeDowncast($0,to:AXUIElement.self) }
@@ -350,6 +360,7 @@ private func newChat(_ kind:String,_ display:String,_ screen:CGDirectDisplayID,_
             func placed() -> Bool {
                 (windowSpaces(boardConnection(),7,[NSNumber(value:id)] as CFArray) as? [NSNumber] ?? []).contains(managed)
             }
+            for _ in 0..<16 where !placed() { Thread.sleep(forTimeInterval:0.05) }
             if !placed() {
                 let ids = windowSpaces(boardConnection(),7,[NSNumber(value:id)] as CFArray) as? [NSNumber] ?? []
                 guard let source = liveSpaces(display).first(where:{ ($0["managedID"] as? NSNumber).map(ids.contains) == true }),
@@ -365,9 +376,13 @@ private func newChat(_ kind:String,_ display:String,_ screen:CGDirectDisplayID,_
             guard placed() else { return "placement" }
             if !current() { _ = selectDesktop(display,space) }
             for _ in 0..<20 where !current() { Thread.sleep(forTimeInterval:0.05) }
-            guard current(), let info = (CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]])?.first(where:{ ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id }),
-                  let rect = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation:rect),
-                  bounds.contains(CGPoint(x:frame.minX+20,y:frame.minY+20)) else { return "placement" }
+            func visibleOnScreen() -> Bool {
+                guard let info = (CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]])?.first(where:{ ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id }),
+                      let rect = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation:rect) else { return false }
+                return bounds.contains(CGPoint(x:frame.minX+20,y:frame.minY+20))
+            }
+            for _ in 0..<16 where !visibleOnScreen() { Thread.sleep(forTimeInterval:0.05) }
+            guard current(), visibleOnScreen() else { return "placement" }
             NSRunningApplication(processIdentifier:pid)?.activate(options:[])
             AXUIElementPerformAction(window,kAXRaiseAction as CFString)
             if kind == "codex" {
@@ -388,8 +403,8 @@ private func runDesktopAction(_ display:String,_ action:String) -> String {
     guard AXIsProcessTrusted() else { return "accessibility" }
     if action == "create" { return createDesktop(display,screen) }
     let parts = action.split(separator:"/").map(String.init)
-    guard parts.count == 2, ["claude","codex"].contains(parts[0]) else { return "invalid" }
-    return newChat(parts[0],display,screen,parts[1])
+    guard parts.count == 2, ["claude","codex","youtube"].contains(parts[0]) else { return "invalid" }
+    return openDesktopApp(parts[0],display,screen,parts[1])
 }
 
 // The authenticated peer listener replies immediately. The sender polls the
