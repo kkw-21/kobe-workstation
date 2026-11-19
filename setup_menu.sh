@@ -57,6 +57,13 @@ plist="$HOME/Library/LaunchAgents/$label.plist"
 PLIST
 domain="gui/$(/usr/bin/id -u)"
 /bin/launchctl bootout "$domain/$label" 2>/dev/null || true
+# A copy opened from Finder or the privacy pane can outlive the LaunchAgent.
+# Stop only this user's menu process with this exact executable and no CLI args.
+# Otherwise the old listener may keep the peer port and answer snapshot requests.
+menu_path="$app_dir/Contents/MacOS/$binary"
+for pid in $(/bin/ps -U "$(/usr/bin/id -un)" -o pid=,command= | /usr/bin/awk -v target="$menu_path" '{pid=$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); if ($0 == target) print pid}'); do
+  /bin/kill -TERM "$pid" 2>/dev/null || true
+done
 # bootout returns before the old menu has gone; bootstrap fails until it has.
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
   /bin/launchctl bootstrap "$domain" "$plist" 2>/dev/null && break
