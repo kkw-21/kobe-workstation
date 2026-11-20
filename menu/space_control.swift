@@ -350,6 +350,7 @@ private func moveViaOverview(_ display:String,_ screen:CGDirectDisplayID,_ space
     return true
 }
 
+@_silgen_name("boardMoveWindow") private func moveWindow(_ window:UInt32,_ space:UInt64)
 @_silgen_name("CGSCopySpacesForWindows") private func windowSpaces(_ connection:Int32,_ mask:Int32,_ windows:CFArray) -> CFArray
 @_silgen_name("CGSMainConnectionID") private func boardConnection() -> Int32
 
@@ -372,18 +373,25 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
     for _ in 0..<60 {
         Thread.sleep(forTimeInterval:0.1)
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first?.processIdentifier else { continue }
+        if kind == "claude" {
+            NSRunningApplication(processIdentifier:pid)?.activate(options:[])
+            Thread.sleep(forTimeInterval:0.35)
+        }
         let app = AXUIElementCreateApplication(pid)
         guard let menuBar = attribute(app,"AXMenuBar") else { continue }
         let menus = children(unsafeDowncast(menuBar,to:AXUIElement.self))
         func menuItem(_ titles:[String]) -> AXUIElement? {
             menus.flatMap({ children($0) }).flatMap({ children($0) }).first { titles.contains(attribute($0,"AXTitle") as? String ?? "") }
         }
-        if kind == "claude", menuItem(["New Chat","新建聊天","新对话"]) == nil, let chatMode = menuItem(["Claude"]) {
-            AXUIElementPerformAction(chatMode,kAXPressAction as CFString)
+        // Claude's Chat mode reuses its main window. Its Code mode exposes
+        // a separate native session window and leaves other sessions open.
+        let titles = kind == "claude" ? ["New Session in New Window","在新窗口中新建会话","在新窗口中创建新会话"] : ["New Window","新建窗口","新窗口"]
+        let item = menuItem(titles)
+        if kind == "claude", item == nil, menuItem(["New Chat","新建聊天","新对话"]) != nil, let codeMode = menuItem(["Code","代码"]) {
+            guard AXUIElementPerformAction(codeMode,kAXPressAction as CFString) == .success else { return "app-command" }
+            for _ in 0..<30 where menuItem(titles) == nil { Thread.sleep(forTimeInterval:0.05) }
             continue
         }
-        let titles = kind == "claude" ? ["New Chat","新建聊天","新对话"] : ["New Window","新建窗口","新窗口"]
-        let item = menuItem(titles)
         if kind != "youtube" && item == nil { continue }
         func windows() -> [AXUIElement] { attribute(app,"AXWindows") as? [AXUIElement] ?? [] }
         // Include off-Space windows even if AX does not currently enumerate them.
@@ -400,8 +408,7 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
         } else if let item, AXUIElementPerformAction(item,kAXPressAction as CFString) != .success { return "app-command" }
         for _ in 0..<60 {
             Thread.sleep(forTimeInterval:0.08)
-            let focused = attribute(app,"AXFocusedWindow").map { unsafeDowncast($0,to:AXUIElement.self) }
-            let candidate = kind == "claude" ? focused : windows().first(where:{ attribute($0,"AXSubrole") as? String == "AXStandardWindow" && windowID($0).map { !before.contains($0) } == true })
+            let candidate = windows().first(where:{ attribute($0,"AXSubrole") as? String == "AXStandardWindow" && windowID($0).map { !before.contains($0) } == true })
             guard let window = candidate, let id = windowID(window) else { continue }
             let bounds = CGDisplayBounds(screen)
             var pos = CGPoint(x:bounds.minX+28,y:bounds.minY+48)
@@ -411,6 +418,7 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
             func placed() -> Bool {
                 (windowSpaces(boardConnection(),7,[NSNumber(value:id)] as CFArray) as? [NSNumber] ?? []).contains(managed)
             }
+            if !placed() { moveWindow(id,managed.uint64Value) }
             for _ in 0..<16 where !placed() { Thread.sleep(forTimeInterval:0.05) }
             if !placed() {
                 let ids = windowSpaces(boardConnection(),7,[NSNumber(value:id)] as CFArray) as? [NSNumber] ?? []
