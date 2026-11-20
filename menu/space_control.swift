@@ -1,6 +1,7 @@
 // Switch the selected physical display through the Dock's Mission Control accessibility controls.
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import ScreenCaptureKit
 
 private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
@@ -354,6 +355,41 @@ private func moveViaOverview(_ display:String,_ screen:CGDirectDisplayID,_ space
 @_silgen_name("CGSCopySpacesForWindows") private func windowSpaces(_ connection:Int32,_ mask:Int32,_ windows:CFArray) -> CFArray
 @_silgen_name("CGSMainConnectionID") private func boardConnection() -> Int32
 
+// New standalone chat is the Codex-specific command in the unified app.
+private func startCodexSession(_ window: AXUIElement, _ app: AXUIElement, _ running: NSRunningApplication) -> Bool {
+    func focused() -> Bool {
+        guard running.isActive, let focused = attribute(app,"AXFocusedWindow") else { return false }
+        return CFEqual(focused,window)
+    }
+    AXUIElementSetAttributeValue(window,kAXMainAttribute as CFString,kCFBooleanTrue)
+    AXUIElementSetAttributeValue(app,kAXFocusedWindowAttribute as CFString,window)
+    for _ in 0..<12 where !focused() { Thread.sleep(forTimeInterval:0.05) }
+    guard focused(), let code = standaloneChatKey(), let down = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true),
+          let up = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:false) else { return false }
+    down.flags = [.maskCommand,.maskAlternate]
+    up.flags = down.flags
+    guard focused() else { return false }
+    down.postToPid(running.processIdentifier)
+    up.postToPid(running.processIdentifier)
+    return true
+}
+
+private func standaloneChatKey() -> CGKeyCode? {
+    let sources = [TISCopyCurrentKeyboardLayoutInputSource(), TISCopyCurrentASCIICapableKeyboardLayoutInputSource()]
+    for source in sources.compactMap({ $0?.takeRetainedValue() }) {
+        guard let raw = TISGetInputSourceProperty(source,kTISPropertyUnicodeKeyLayoutData) else { continue }
+        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue()
+        guard let bytes = CFDataGetBytePtr(data) else { continue }
+        let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to:UCKeyboardLayout.self)
+        for code in UInt16(0)..<128 {
+            var dead:UInt32 = 0, count = 0, character:UniChar = 0
+            if UCKeyTranslate(layout,code,UInt16(kUCKeyActionDisplay),0,UInt32(LMGetKbdType()),OptionBits(kUCKeyTranslateNoDeadKeysMask),&dead,1,&count,&character) == noErr,
+               count == 1, character == 111 || character == 79 { return code }
+        }
+    }
+    return nil
+}
+
 private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisplayID,_ space:String) -> String {
     guard let target = liveSpaces(display).first(where: { $0["uuid"] as? String == space }) else { return "missing" }
     guard target["fullscreen"] as? Bool != true else { return "fullscreen" }
@@ -373,7 +409,7 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
     for _ in 0..<60 {
         Thread.sleep(forTimeInterval:0.1)
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first?.processIdentifier else { continue }
-        if kind == "claude" {
+        if kind != "youtube" {
             NSRunningApplication(processIdentifier:pid)?.activate(options:[])
             Thread.sleep(forTimeInterval:0.35)
         }
@@ -387,11 +423,8 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
         // a separate native session window and leaves other sessions open.
         let titles = kind == "claude" ? ["New Session in New Window","在新窗口中新建会话","在新窗口中创建新会话"] : ["New Window","新建窗口","新窗口"]
         let item = menuItem(titles)
-        if kind == "claude", item == nil, menuItem(["New Chat","新建聊天","新对话"]) != nil, let codeMode = menuItem(["Code","代码"]) {
-            guard AXUIElementPerformAction(codeMode,kAXPressAction as CFString) == .success else { return "app-command" }
-            for _ in 0..<30 where menuItem(titles) == nil { Thread.sleep(forTimeInterval:0.05) }
-            continue
-        }
+        // Switching the app to Code here would navigate an existing window.
+        if kind == "claude", item == nil, menuItem(["New Chat","新建聊天","新对话"]) != nil { return "claude-code-window" }
         if kind != "youtube" && item == nil { continue }
         func windows() -> [AXUIElement] { attribute(app,"AXWindows") as? [AXUIElement] ?? [] }
         // Include off-Space windows even if AX does not currently enumerate them.
@@ -445,10 +478,8 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
             NSRunningApplication(processIdentifier:pid)?.activate(options:[])
             AXUIElementPerformAction(window,kAXRaiseAction as CFString)
             if kind == "codex" {
-                guard let focus = attribute(app,"AXFocusedWindow"),
-                      windowID(unsafeDowncast(focus,to:AXUIElement.self)) == id,
-                      let chat = menuItem(["New Chat","新建聊天","新对话"]),
-                      AXUIElementPerformAction(chat,kAXPressAction as CFString) == .success else { return "app-command" }
+                guard let running = NSRunningApplication(processIdentifier:pid),
+                      startCodexSession(window,app,running) else { return "app-command" }
             }
             return "ok"
         }
