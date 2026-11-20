@@ -67,6 +67,10 @@ private func flickSpace(direction: Int, at point: CGPoint) -> Bool {
 }
 
 private func quickSelect(_ display: String, _ screen: CGDirectDisplayID, _ space: String) -> Bool {
+    let spaces = liveSpaces(display)
+    guard let current = spaces.firstIndex(where: { $0["current"] as? Bool == true }),
+          let destination = spaces.firstIndex(where: { $0["uuid"] as? String == space }),
+          abs(destination-current) == 1 else { return false }
     let bounds = CGDisplayBounds(screen)
     guard let original = CGEvent(source:nil)?.location else { return false }
     let moved = !bounds.contains(original)
@@ -75,24 +79,12 @@ private func quickSelect(_ display: String, _ screen: CGDirectDisplayID, _ space
     defer {
         if moved, CGEvent(source:nil)?.location == point { CGWarpMouseCursorPosition(original) }
     }
-    let spaces = liveSpaces(display)
-    guard var index = spaces.firstIndex(where: { $0["current"] as? Bool == true }),
-          let destination = spaces.firstIndex(where: { $0["uuid"] as? String == space }) else { return false }
-    let step = destination > index ? 1 : -1
-    while index != destination {
-        guard let cursor = CGEvent(source:nil)?.location, bounds.contains(cursor),
-              flickSpace(direction:step, at:cursor) else { return false }
-        index += step
-        let expected = spaces[index]["uuid"] as? String
-        var arrived = false
-        for _ in 0..<40 {
-            Thread.sleep(forTimeInterval:0.012)
-            let current = liveSpaces(display).first { $0["current"] as? Bool == true }
-            if current?["uuid"] as? String == expected { arrived = true; break }
-        }
-        if !arrived { return false }
+    guard flickSpace(direction:destination-current, at:point) else { return false }
+    for _ in 0..<40 {
+        Thread.sleep(forTimeInterval:0.012)
+        if liveSpaces(display).contains(where:{ $0["current"] as? Bool == true && $0["uuid"] as? String == space }) { return true }
     }
-    return true
+    return false
 }
 
 private func displayNumber(_ display:String) -> CGDirectDisplayID? {
@@ -100,6 +92,39 @@ private func displayNumber(_ display:String) -> CGDirectDisplayID? {
         guard let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue() else { return false }
         return CFUUIDCreateString(nil, uuid) as String == display
     }
+}
+
+// Ordering a key window on its own Space asks the Dock to switch directly
+// to that Space, including when several desktops lie between it and the user.
+private final class DesktopFocusWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+}
+private func focusDesktop(_ display:String, _ screen:CGDirectDisplayID, _ target:[String:Any]) -> Bool {
+    guard let managed = target["managedID"] as? NSNumber, managed.uint64Value > 0,
+          let uuid = target["uuid"] as? String,
+          let frame = NSScreen.screens.first(where:{ ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == screen })?.frame else { return false }
+    let window = DesktopFocusWindow(contentRect:NSRect(x:frame.midX,y:frame.midY,width:2,height:2),
+                                    styleMask:.borderless,backing:.buffered,defer:false)
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.hasShadow = false
+    window.ignoresMouseEvents = true
+    window.orderBack(nil)
+    defer { window.orderOut(nil) }
+    let number = NSNumber(value:window.windowNumber)
+    moveWindow(number.uint32Value,managed.uint64Value)
+    func onTarget() -> Bool {
+        (windowSpaces(boardConnection(),7,[number] as CFArray) as? [NSNumber]) == [managed]
+    }
+    for _ in 0..<20 where !onTarget() { Thread.sleep(forTimeInterval:0.025) }
+    guard onTarget() else { return false }
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps:true)
+    for _ in 0..<60 {
+        if liveSpaces(display).contains(where:{ $0["current"] as? Bool == true && $0["uuid"] as? String == uuid }) { return true }
+        RunLoop.current.run(until:Date().addingTimeInterval(0.025))
+    }
+    return false
 }
 
 // Called on the AppKit thread. Verify both the physical display and the Space identity
@@ -119,13 +144,14 @@ func selectDesktop(_ display: String, _ space: String) -> String {
     let screen = displayNumber(display)
     guard let screen else { return "missing" }
     let opened = !overviewOpen(dock)
+    if opened, target["fullscreen"] as? Bool == false, focusDesktop(display,screen,target) { return "ok" }
     let version = ProcessInfo.processInfo.operatingSystemVersion
     if opened && version.majorVersion == 26 && version.minorVersion >= 6,
        quickSelect(display, screen, space) { return "requested" }
     if opened {
         let app = Process()
         app.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        app.arguments = ["-a", "Mission Control"]
+        app.arguments = ["-a", "/System/Applications/Mission Control.app"]
         do { try app.run(); app.waitUntilExit() } catch { return "dock" }
     }
     Thread.sleep(forTimeInterval: 0.45)
@@ -300,57 +326,6 @@ private func windowID(_ el:AXUIElement) -> CGWindowID? {
     return windowNumber(el,&id) == .success && id != 0 ? id : nil
 }
 
-private func center(_ el:AXUIElement) -> CGPoint? {
-    guard let p = attribute(el,"AXPosition"), let s = attribute(el,"AXSize") else { return nil }
-    var origin = CGPoint.zero, size = CGSize.zero
-    guard AXValueGetValue(unsafeDowncast(p,to:AXValue.self),.cgPoint,&origin),
-          AXValueGetValue(unsafeDowncast(s,to:AXValue.self),.cgSize,&size), size.width > 0 else { return nil }
-    return CGPoint(x:origin.x+size.width/2,y:origin.y+size.height/2)
-}
-
-private func moveViaOverview(_ display:String,_ screen:CGDirectDisplayID,_ space:String,_ title:String) -> Bool {
-    guard let dockPID = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first?.processIdentifier else { return false }
-    let dock = AXUIElementCreateApplication(dockPID)
-    let proc = Process()
-    proc.executableURL = URL(fileURLWithPath:"/usr/bin/open")
-    proc.arguments = ["-a","Mission Control"]
-    do { try proc.run();proc.waitUntilExit() } catch { return false }
-    defer { closeOverview(dock) }
-    Thread.sleep(forTimeInterval:0.5)
-    // macOS 27 lists window thumbnails directly under the display section.
-    guard let section = overviewSection(dock,screen),
-          let spaces = child(section,"mc.spaces"), let list = child(spaces,"mc.spaces.list") else { return false }
-    let thumbnails = (child(section,"mc.windows").map(children) ?? children(section)).filter { attribute($0,"AXTitle") as? String == title }
-    let live = liveSpaces(display)
-    guard thumbnails.count == 1, let start = center(thumbnails[0]), children(list).count == live.count,
-          let index = live.firstIndex(where:{ $0["uuid"] as? String == space }) else { return false }
-    let previous = CGEvent(source:nil)?.location
-    defer { if let previous { CGWarpMouseCursorPosition(previous) } }
-    func mouse(_ type:CGEventType,_ point:CGPoint) {
-        CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:.left)?.post(tap:.cghidEventTap)
-        Thread.sleep(forTimeInterval:0.04)
-    }
-    mouse(.mouseMoved,start)
-    mouse(.leftMouseDown,start)
-    var position = start
-    defer { mouse(.leftMouseUp,position) }
-    let items = children(list)
-    guard items.indices.contains(index), var end = center(items[index]) else { return false }
-    for i in 1...20 {
-        if i == 18 {
-            Thread.sleep(forTimeInterval:0.25)
-            let items = children(list)
-            guard items.indices.contains(index), let updated = center(items[index]) else { return false }
-            end = updated
-        }
-        let t = CGFloat(i)/20
-        position = CGPoint(x:start.x+(end.x-start.x)*t,y:start.y+(end.y-start.y)*t)
-        mouse(.leftMouseDragged,position)
-    }
-    Thread.sleep(forTimeInterval:0.25)
-    return true
-}
-
 @_silgen_name("boardMoveWindow") private func moveWindow(_ window:UInt32,_ space:UInt64)
 @_silgen_name("CGSCopySpacesForWindows") private func windowSpaces(_ connection:Int32,_ mask:Int32,_ windows:CFArray) -> CFArray
 @_silgen_name("CGSMainConnectionID") private func boardConnection() -> Int32
@@ -396,11 +371,7 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
     let bundles = ["claude":"com.anthropic.claudefordesktop","codex":"com.openai.codex","youtube":"com.google.Chrome"]
     guard let bundle = bundles[kind] else { return "invalid" }
     guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else { return "not-installed" }
-    let selected = selectDesktop(display,space)
-    guard ["ok","requested"].contains(selected) else { return selected }
     func current() -> Bool { liveSpaces(display).contains { $0["current"] as? Bool == true && $0["uuid"] as? String == space } }
-    for _ in 0..<30 where !current() { Thread.sleep(forTimeInterval:0.05) }
-    guard current() else { return "unconfirmed" }
     if NSRunningApplication.runningApplications(withBundleIdentifier:bundle).isEmpty {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
@@ -409,10 +380,6 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
     for _ in 0..<60 {
         Thread.sleep(forTimeInterval:0.1)
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first?.processIdentifier else { continue }
-        if kind != "youtube" {
-            NSRunningApplication(processIdentifier:pid)?.activate(options:[])
-            Thread.sleep(forTimeInterval:0.35)
-        }
         let app = AXUIElementCreateApplication(pid)
         guard let menuBar = attribute(app,"AXMenuBar") else { continue }
         let menus = children(unsafeDowncast(menuBar,to:AXUIElement.self))
@@ -453,18 +420,6 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
             }
             if !placed() { moveWindow(id,managed.uint64Value) }
             for _ in 0..<16 where !placed() { Thread.sleep(forTimeInterval:0.05) }
-            if !placed() {
-                let ids = windowSpaces(boardConnection(),7,[NSNumber(value:id)] as CFArray) as? [NSNumber] ?? []
-                guard let source = liveSpaces(display).first(where:{ ($0["managedID"] as? NSNumber).map(ids.contains) == true }),
-                      let sourceUUID = source["uuid"] as? String, let title = attribute(window,"AXTitle") as? String,
-                      !title.isEmpty else { return "placement" }
-                _ = selectDesktop(display,sourceUUID)
-                NSRunningApplication(processIdentifier:pid)?.activate(options:[])
-                AXUIElementPerformAction(window,kAXRaiseAction as CFString)
-                Thread.sleep(forTimeInterval:0.25)
-                guard moveViaOverview(display,screen,space,title) else { return "placement" }
-            }
-            for _ in 0..<10 where !placed() { Thread.sleep(forTimeInterval:0.05) }
             guard placed() else { return "placement" }
             if !current() { _ = selectDesktop(display,space) }
             for _ in 0..<20 where !current() { Thread.sleep(forTimeInterval:0.05) }
