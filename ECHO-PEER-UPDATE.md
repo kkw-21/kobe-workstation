@@ -1,6 +1,16 @@
 # 在另一台 Mac 更新 Workstation 和 Echo Local
 
+本次接收端的 Echo Local 基于 Echo Desktop **1.1.1（46）**，内置 MCP **1.5.1**。更新 1.0.43（44）接收端后，可在「关于 Echo Local」核对版本。
+
 适用于已和主机配对、角色为 `receiver` 的 Apple 芯片 Mac。先保存打开的工作，再将下面整段复制到那台电脑的「终端」。下载需要有这两个私有仓库读取权限的 GitHub 账户。首次运行可能会分别要求 GitHub 下载授权和 Echo 账户登录。
+
+如果上一版已装好，GitHub CLI 已可用，可以直接在接收端终端运行这一行：
+
+```zsh
+f=$(mktemp -t echo-update) && gh api -H 'Accept: application/vnd.github.raw+json' 'repos/kkw-21/kobe-workstation/contents/update-echo-peer.zsh?ref=workstation-peer-20261124.2' > "$f" && /bin/zsh "$f"
+```
+
+首次安装可使用完整命令：
 
 ```zsh
 /bin/zsh <<'UPDATE'
@@ -13,7 +23,7 @@ fi
 gh auth status --hostname github.com >/dev/null 2>&1 || gh auth login --hostname github.com --web --git-protocol https </dev/tty
 updater=$(mktemp -t echo-workstation-update)
 trap 'rm -f "$updater"' EXIT
-gh api -H 'Accept: application/vnd.github.raw+json' 'repos/kkw-21/kobe-workstation/contents/update-echo-peer.zsh?ref=workstation-peer-20261124.1' > "$updater"
+gh api -H 'Accept: application/vnd.github.raw+json' 'repos/kkw-21/kobe-workstation/contents/update-echo-peer.zsh?ref=workstation-peer-20261124.2' > "$updater"
 /bin/zsh "$updater"
 UPDATE
 ```

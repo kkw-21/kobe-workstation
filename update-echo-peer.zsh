@@ -3,10 +3,10 @@
 # Only account match status and eligible Notch session identifiers use the peer link.
 set -eu
 umask 077
-release_tag=workstation-peer-20261124.1
+release_tag=workstation-peer-20261124.2
 desktop_zip=Echo-Local-Workstation-arm64.zip
 menu_zip=Kobe-Workstation-arm64.zip
-desktop_digest=e7618e6c1fbe5b85a31a98940a5a4facb4911a0bc86c4b2a3af9dd7111c5bbe0
+desktop_digest=ac7e8ff3ab328d7c96560efd712639a9ee64bfabff956c65b410898ecae96cde
 menu_digest=1d3161315dfe210d45263b3267ba80afe23e46e6cf0eadbfba692991503c64fe
 signer_team=U4TX833N33
 desktop_id=com.echomem.desktop.local
@@ -41,6 +41,16 @@ check_app() {
 for arch in "$desktop_zip" "$menu_zip"; do /usr/bin/ditto -x -k "$tmpdir/$arch" "$tmpdir/apps"; done
 check_app "$tmpdir/apps/Echo Local.app" "$desktop_id"
 check_app "$tmpdir/apps/Kobe Workstation.app" "$menu_id"
+plist_value() {
+  /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist"
+}
+new_desktop="$tmpdir/apps/Echo Local.app"
+release_version=$(plist_value "$new_desktop" CFBundleShortVersionString)
+release_build=$(plist_value "$new_desktop" CFBundleVersion)
+[[ "$release_version" == 1.1.1 && "$release_build" == 46 ]] || {
+  print -u2 "Echo Local 版本检查失败：$release_version ($release_build)"; exit 1
+}
+print "Echo Local $release_version ($release_build)"
 $verify_only && { print '两个更新包的校验值和签名均已验证。'; exit 0; }
 
 echo_app="${ECHO_PEER_LOCAL_APP:-$HOME/Desktop/Echo Local.app}"
@@ -48,6 +58,18 @@ if [[ -z "${ECHO_PEER_LOCAL_APP:-}" && ! -d "$echo_app" && -d "$HOME/Application
   echo_app="$HOME/Applications/Echo Local.app"
 fi
 menu_app="$HOME/Applications/Kobe Workstation.app"
+# Compare both installed editions before touching either target or asking apps to quit.
+autoload -Uz is-at-least
+for existing in "$echo_app" '/Applications/Echo.app'; do
+  [[ -e "$existing" ]] || continue
+  installed_version=$(plist_value "$existing" CFBundleShortVersionString)
+  installed_build=$(plist_value "$existing" CFBundleVersion)
+  if ! is-at-least "$installed_version" "$release_version" ||
+     { [[ "$installed_version" == "$release_version" ]] && ! is-at-least "$installed_build" "$release_build"; }; then
+    print -u2 "已安装 $existing $installed_version ($installed_build)，请使用基于该版本或更新版本的接收端包。"
+    exit 1
+  fi
+done
 targets=("$echo_app" "$menu_app")
 ids=("$desktop_id" "$menu_id")
 stages=()
