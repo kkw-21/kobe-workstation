@@ -272,6 +272,32 @@ func tapReturn() {
     tapKey(returnKeyCode, label: "return_or_enter")
 }
 
+// Types text as Unicode key events, one character at a time, so it lands
+// literally whatever keyboard layout or input method is active.
+func typeText(_ text: String, label: String) {
+    guard let source = eventSource() else { return }
+
+    for character in text {
+        let units = Array(String(character).utf16)
+        let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
+        let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+        down?.flags = []
+        up?.flags = []
+        down?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        up?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        down?.post(tap: .cghidEventTap)
+        usleep(8_000)
+        up?.post(tap: .cghidEventTap)
+        usleep(8_000)
+    }
+
+    logAction("VN11", label)
+}
+
+func typeCompactCommand() {
+    typeText("/compact", label: "right_double_click -> type /compact")
+}
+
 func tapControlArrow(_ arrowKeyCode: CGKeyCode, label: String) {
     DispatchQueue.global(qos: .userInitiated).async {
         let task = Process()
@@ -509,7 +535,7 @@ func performLocal(_ action: RemoteAction) {
     case .centerTap: tapControlQ()
     case .left: tapCommandW()
     case .right: tapReturn()
-    case .rightDouble: openSlackChannel()
+    case .rightDouble: typeCompactCommand()
     case .up: tapKey(45, flags: .maskCommand, label: "up_single_click -> command+n")
     case .upDouble: openChrome()
     case .down: tapKey(51, label: "backspace")
@@ -1039,7 +1065,7 @@ if let deviceSet = IOHIDManagerCopyDevices(manager) {
 }
 
 let downDeleteStatus = downDeleteEnabled ? "enabled" : "disabled"
-fputs("VN11 bridge is running in HID seize mode. OK -> configurable (Typeless: right control, Codex: control+q), Right -> enter, Right double-click -> Slack channel, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Reframed recording chooser, Down text-delete -> \(downDeleteStatus), Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function single-click -> YouTube, Function double-click -> command+control+return. D02 is not managed by this bridge.\n", stderr)
+fputs("VN11 bridge is running in HID seize mode. OK -> configurable (Typeless: right control, Codex: control+q), Right -> enter, Right double-click -> type /compact, Left -> command+w, Up -> desktop right, Up double-click -> command+space, Down -> desktop left, Down double-click -> Reframed recording chooser, Down text-delete -> \(downDeleteStatus), Shutter -> focus Codex, ZoomIn -> Gemini, ZoomOut -> Claude, Function single-click -> YouTube, Function double-click -> command+control+return. D02 is not managed by this bridge.\n", stderr)
 let keepAliveTimer = CFRunLoopTimerCreate(
     kCFAllocatorDefault,
     CFAbsoluteTimeGetCurrent() + 60,

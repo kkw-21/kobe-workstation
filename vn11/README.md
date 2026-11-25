@@ -32,7 +32,7 @@ opening the rebuilt app; the runtime is managed separately by launchd.
   - Typeless mode: `Right Control`
   - Codex mode: `Control + Q`
 - Right: `Enter`
-- Right double-click: open Slack workspace 2 and channel `C0AK5UE4YCD`
+- Right double-click: type `/compact` into the focused input (no Enter; a single Right then submits it)
 - Left: `Command + W`
 - Up: `Command + N` in the current app
 - Up double-click: open or activate Google Chrome (`com.google.Chrome`)
