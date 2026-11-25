@@ -94,39 +94,169 @@ func peerLog(_ message: String) {
     fflush(stderr)
 }
 
-// MARK: - Activity ("which Mac has the mouse")
+// MARK: - The pointer ("which Mac has the mouse, and which screen")
 
-/// Polls the cursor position. While Universal Control has the pointer on the
-/// other Mac, this Mac's cursor does not move, so "whose cursor moved last"
-/// answers "where is the mouse".
-final class PeerCursorTracker {
-    static let shared = PeerCursorTracker()
-    private let queue = DispatchQueue(label: "kobe-workstation.peer.cursor")
+/// Where the pointer is.
+enum PeerPlace: Equatable {
+    case here(display: UInt32)
+    /// On the other Mac. An older receiver does not say which display, or
+    /// whether it is that Mac's own screen.
+    case there(display: UInt32?, builtin: Bool?)
+
+    var isHere: Bool {
+        if case .here = self { return true }
+        return false
+    }
+}
+
+/// The rule behind every answer to "which Mac has the pointer": the one whose
+/// pointer moved last. While Universal Control has the pointer on the other
+/// Mac, this Mac's pointer stands still.
+func peerPointerIsThere(localIdleMs: Int, peerIdleMs: Int) -> Bool {
+    peerIdleMs < localIdleMs
+}
+
+/// The one place in a process that knows where the pointer is. Sending a
+/// press to the right Mac, the pulse for the screen the pointer arrives on and
+/// the answers given to the other Mac all read it, so they cannot disagree.
+///
+/// This Mac's pointer is watched directly. The other Mac is learned by asking
+/// it, at two moments, with the same rule: when a button is pressed (a press
+/// must go to the right Mac now), and, where someone wants to follow the
+/// pointer over there, when this Mac's pointer comes to rest.
+final class PeerPointer {
+    static let shared = PeerPointer()
+    private let queue = DispatchQueue(label: "kobe-workstation.peer.pointer")
+    private let askQueue = DispatchQueue(label: "kobe-workstation.peer.pointer.ask")
     private var timer: DispatchSourceTimer?
     private var lastLocation = CGPoint(x: -1, y: -1)
     private var lastMoved = DispatchTime.now()
+    private var moves = 0             // counts movements, to spot a stale answer
+    private var asked = true          // nothing to ask until the pointer has moved
+    private var asking = false
+    private var ticks = 0
+    private var hereDisplay: UInt32 = 0
+    private var place = PeerPlace.here(display: 0)
+
+    private var followsPeer: () -> Bool = { false }
+    private var onChange: ((_ from: PeerPlace, _ to: PeerPlace) -> Void)?
+
+    /// For whoever wants to be told where the pointer goes. `followsPeer`
+    /// (sender only, read on every tick) says whether to keep following the
+    /// pointer while it is on the other Mac; without it the other Mac is only
+    /// asked when a button is pressed. `onChange` is called on the pointer's
+    /// own queue and must not call back into this object.
+    func observe(followsPeer: @escaping () -> Bool, onChange: @escaping (_ from: PeerPlace, _ to: PeerPlace) -> Void) {
+        queue.sync {
+            self.followsPeer = followsPeer
+            self.onChange = onChange
+        }
+    }
 
     func start() {
         queue.sync {
             guard timer == nil else { return }
-            lastLocation = CGEvent(source: nil)?.location ?? lastLocation
-            let source = DispatchSource.makeTimerSource(queue: queue)
-            source.schedule(deadline: .now(), repeating: .milliseconds(100))
-            source.setEventHandler { [weak self] in
-                guard let self, let location = CGEvent(source: nil)?.location else { return }
-                if location != self.lastLocation {
-                    self.lastLocation = location
-                    self.lastMoved = DispatchTime.now()
-                }
+            if let location = CGEvent(source: nil)?.location {
+                lastLocation = location
+                hereDisplay = displayAt(location)
+                place = .here(display: hereDisplay)
             }
+            let source = DispatchSource.makeTimerSource(queue: queue)
+            source.schedule(deadline: .now(), repeating: .milliseconds(40), leeway: .milliseconds(10))
+            source.setEventHandler { [weak self] in self?.tick() }
             source.resume()
             timer = source
         }
     }
 
-    var idleMs: Int {
-        queue.sync {
-            Int((DispatchTime.now().uptimeNanoseconds - lastMoved.uptimeNanoseconds) / 1_000_000)
+    /// How long ago the person last moved this Mac's pointer.
+    var idleMs: Int { queue.sync { msSince(lastMoved) } }
+    /// The display this Mac's pointer is on.
+    var display: UInt32 { queue.sync { hereDisplay } }
+    var current: PeerPlace { queue.sync { place } }
+
+    /// Sender, when a button is pressed: asks the other Mac now and returns
+    /// true when the pointer is there. No answer in time means here. Asking
+    /// runs nothing on the other Mac.
+    func pressBelongsToPeer() -> Bool {
+        let localIdleMs = peerLocalIdleMs()
+        guard let answer = ask() else { return false }
+        let there = peerPointerIsThere(localIdleMs: localIdleMs, peerIdleMs: answer.idleMs)
+        queue.async { [self] in
+            if there {
+                set(.there(display: answer.display.flatMap { $0 == 0 ? nil : $0 }, builtin: answer.builtin))
+            } else if !place.isHere {
+                set(.here(display: hereDisplay))
+            }
+        }
+        return there
+    }
+
+    private func ask() -> (idleMs: Int, display: UInt32?, builtin: Bool?)? {
+        PeerSender.shared.request(type: "ping", body: "display").flatMap(peerParsePointer)
+    }
+
+    private func msSince(_ time: DispatchTime) -> Int {
+        Int((DispatchTime.now().uptimeNanoseconds - time.uptimeNanoseconds) / 1_000_000)
+    }
+
+    private func displayAt(_ point: CGPoint) -> UInt32 {
+        var id: CGDirectDisplayID = 0
+        var count: UInt32 = 0
+        CGGetDisplaysWithPoint(point, 1, &id, &count)
+        return count > 0 ? id : hereDisplay
+    }
+
+    private func set(_ new: PeerPlace) {
+        guard new != place else { return }
+        let old = place
+        place = new
+        onChange?(old, new)
+    }
+
+    private func tick() {
+        guard let location = CGEvent(source: nil)?.location else { return }
+        if location != lastLocation {
+            lastLocation = location
+            lastMoved = .now()
+            moves += 1
+            asked = false
+            hereDisplay = displayAt(location)
+            set(.here(display: hereDisplay))
+            return
+        }
+        guard peerConfig.role == "sender", followsPeer() else { return }
+        if !place.isHere {
+            // A few times a second: which of its displays is the pointer on?
+            ticks += 1
+            guard ticks % 3 == 0, !asking else { return }
+            asking = true
+            askQueue.async { [self] in
+                let answer = ask()
+                queue.async { [self] in
+                    asking = false
+                    guard !place.isHere, let answer, let display = answer.display, display != 0 else { return }
+                    set(.there(display: display, builtin: answer.builtin))
+                }
+            }
+            return
+        }
+        // This Mac's pointer has just come to rest: has it gone to the other
+        // Mac? Asked once per rest, and only believed while that pointer is
+        // moving right now.
+        guard !asked, msSince(lastMoved) >= 120 else { return }
+        asked = true
+        let movesWhenAsked = moves
+        askQueue.async { [self] in
+            guard let answer = ask(), answer.idleMs < 400 else { return }
+            queue.async { [self] in
+                // Not if the pointer has moved here since asking, or if the
+                // other Mac's pointer stopped before this one did: that is the
+                // pointer having just come back, not having left.
+                guard moves == movesWhenAsked, place.isHere,
+                      peerPointerIsThere(localIdleMs: msSince(lastMoved), peerIdleMs: answer.idleMs) else { return }
+                set(.there(display: answer.display.flatMap { $0 == 0 ? nil : $0 }, builtin: answer.builtin))
+            }
         }
     }
 }
@@ -146,18 +276,8 @@ func peerLocalIdleMs() -> Int {
     switch peerConfig.activity {
     case "session": return peerInputIdleMs(.combinedSessionState)
     case "hid": return peerInputIdleMs(.hidSystemState)
-    default: return PeerCursorTracker.shared.idleMs
+    default: return PeerPointer.shared.idleMs
     }
-}
-
-/// The display this Mac's pointer is on, for a sender that wants to know when
-/// the pointer changes display over here.
-func peerPointerDisplay() -> UInt32 {
-    guard let location = CGEvent(source: nil)?.location else { return 0 }
-    var display: CGDirectDisplayID = 0
-    var count: UInt32 = 0
-    CGGetDisplaysWithPoint(location, 1, &display, &count)
-    return count > 0 ? display : 0
 }
 
 /// Reads "idle=<ms>", optionally followed by ",display=<id>" and
@@ -322,11 +442,7 @@ final class PeerSender {
         }
         // Step 1: ask only. A ping runs nothing on the peer, so falling back
         // to this Mac after a missing answer cannot double the press.
-        let localIdleMs = peerLocalIdleMs()
-        guard let reply = request(type: "ping", body: "-"), reply.hasPrefix("idle="),
-              let peerIdleMs = Int(reply.dropFirst(5)), peerIdleMs < localIdleMs else {
-            return false
-        }
+        guard PeerPointer.shared.pressBelongsToPeer() else { return false }
         // Step 2: the press now belongs to the peer, confirmed or not.
         if phase == "down" {
             lock.lock()
@@ -436,7 +552,7 @@ final class PeerReceiver {
             // Body "display" also asks which display the pointer is on. An
             // answer never contains a space, so the two are joined by a comma.
             if packet.body == "display" {
-                let display = peerPointerDisplay()
+                let display = PeerPointer.shared.display
                 return "idle=\(peerLocalIdleMs()),display=\(display),builtin=\(CGDisplayIsBuiltin(display) != 0 ? 1 : 0)"
             }
             return "idle=\(peerLocalIdleMs())"
@@ -478,7 +594,7 @@ func peerLinkStart(execute: @escaping (_ button: String, _ phase: String) -> Voi
         peerLog("role=\(peerConfig.role) but no secret in peer.conf; peer link disabled")
         return
     }
-    PeerCursorTracker.shared.start()
+    PeerPointer.shared.start()
     if peerConfig.role == "receiver" {
         let receiver = PeerReceiver(execute: execute)
         peerReceiver = receiver
@@ -519,16 +635,16 @@ func peerSendOnce(_ arguments: [String]) -> Never {
 /// peer's answer and which Mac a press would go to right now. Use it to check
 /// that the chosen signal really goes quiet while the mouse is on the other Mac.
 func peerProbeLoop() -> Never {
-    PeerCursorTracker.shared.start()
+    PeerPointer.shared.start()
     print("role=\(peerConfig.role) activity=\(peerConfig.activity)  (Ctrl-C to stop)")
     while true {
         sleep(1)
-        var line = "cursor=\(PeerCursorTracker.shared.idleMs)ms session=\(peerInputIdleMs(.combinedSessionState))ms hid=\(peerInputIdleMs(.hidSystemState))ms"
+        var line = "cursor=\(PeerPointer.shared.idleMs)ms session=\(peerInputIdleMs(.combinedSessionState))ms hid=\(peerInputIdleMs(.hidSystemState))ms"
         if peerConfig.role == "sender" {
             let local = peerLocalIdleMs()
             if let reply = PeerSender.shared.request(type: "ping", body: "-"),
                reply.hasPrefix("idle="), let remote = Int(reply.dropFirst(5)) {
-                line += " | peer=\(remote)ms -> target=\(remote < local ? "PEER" : "local")"
+                line += " | peer=\(remote)ms -> target=\(peerPointerIsThere(localIdleMs: local, peerIdleMs: remote) ? "PEER" : "local")"
             } else {
                 line += " | peer=no answer -> target=local"
             }

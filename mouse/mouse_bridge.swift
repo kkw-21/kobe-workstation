@@ -156,10 +156,6 @@ nonisolated(unsafe) var lastFired: [String: Date] = [:]
 /// first one had shown anything, and with an action that toggles (Mission
 /// Control) it would undo it. Swipes are not held back: two in a row are meant.
 nonisolated(unsafe) var inFlight = Set<String>()
-/// Until this time (DispatchTime uptime, in nanoseconds) the other Mac may be
-/// moving its own pointer for an action it was just handed (see
-/// showAllDesktops), so a display change reported from there is not a crossing.
-nonisolated(unsafe) var otherMacMovingPointerUntil: UInt64 = 0
 
 func reloadConfigIfChanged() {
     let attributes = try? FileManager.default.attributesOfItem(atPath: mouseConfigPath)
@@ -201,7 +197,6 @@ func performLocal(_ name: String, origin: String) {
 
 func handleLocalPress(_ name: String) {
     if peerConfig.role == "sender", peerForward(button: name) {
-        otherMacMovingPointerUntil = DispatchTime.now().uptimeNanoseconds + 2_500_000_000
         actionLog("mouse \(name) -> handled by the other Mac")
         HIDPPManager.shared.pulse("other_mac")
         return
@@ -284,169 +279,83 @@ HIDPPManager.shared.onButton = { name in
 }
 HIDPPManager.shared.start()
 
-// MARK: - Pointer crossings (haptic pulse for the screen the pointer arrives on)
+// MARK: - Screen arrivals (haptic pulse for the screen the pointer arrives on)
 
 /// Gives every screen a pulse of its own, so the hand knows which screen the
 /// pointer has reached without the eyes looking for it: this Mac's built-in
 /// screen and its external display, and the same two on the other Mac, where
 /// the pointer goes through Universal Control.
 ///
-/// This Mac's displays are seen directly. The other Mac is inferred: Universal
-/// Control leaves this Mac's pointer standing still, so when it stops, the
-/// other Mac is asked once whether its pointer is the one moving. While the
-/// pointer is over there, the other Mac is asked a few times a second which
-/// of its displays the pointer is on, since nothing here can see that.
-///
-/// The pulse is for where the pointer ends up. One sweep can cross several
-/// screens; each crossing restarts a short wait, and only the screen the
-/// pointer is on when the wait runs out is announced, once.
-final class PointerWatcher {
-    private let queue = DispatchQueue(label: "kobe-workstation.mouse.pointer")
-    private let askQueue = DispatchQueue(label: "kobe-workstation.mouse.pointer.ask")
-    private var timer: DispatchSourceTimer?
-    private var last = CGPoint(x: -1, y: -1)
-    private var lastMoved = DispatchTime.now()
-    private var moves = 0             // counts movements, to spot a stale answer
-    private var asked = true          // nothing to ask until the pointer has moved
-    private var display: CGDirectDisplayID = 0
-    private var onOtherMac = false
-    private var otherDisplay: UInt32?  // the other Mac's display the pointer is on
-    private var polling = false
-    private var ticks = 0
-
+/// Where the pointer is comes from PeerPointer (shared/peer_link.swift), the
+/// same answer a button press is sent by. This only decides when to say so:
+/// the pulse is for where the pointer ends up. One sweep can cross several
+/// screens; each change restarts a short wait, and only the screen the pointer
+/// is on when the wait runs out is announced, once.
+final class ScreenAnnouncer {
+    private let queue = DispatchQueue(label: "kobe-workstation.mouse.arrivals")
     /// The screen the last pulse was for ("here:<id>" or "there:<id>").
     private var announced: String?
     /// The screen the pointer has reached since, waiting out `settleMs`.
-    private var arrival: (screen: String, events: [String], at: DispatchTime)?
+    private var arrival: (screen: String, events: [String])?
+    private var changes = 0
     private let settleMs = 250
 
     func start() {
-        let source = DispatchSource.makeTimerSource(queue: queue)
-        source.schedule(deadline: .now() + 1, repeating: .milliseconds(40), leeway: .milliseconds(10))
-        source.setEventHandler { [self] in tick() }
-        source.resume()
-        timer = source
+        PeerPointer.shared.observe(followsPeer: { HIDPPManager.shared.canPulse }) { [self] from, to in
+            queue.async { [self] in changed(from, to) }
+        }
+        PeerPointer.shared.start()
+        let now = PeerPointer.shared.current
+        queue.async { [self] in if announced == nil { announced = screen(now).name } }
     }
 
-    private func displayAt(_ point: CGPoint) -> CGDirectDisplayID {
-        var id: CGDirectDisplayID = 0
-        var count: UInt32 = 0
-        CGGetDisplaysWithPoint(point, 1, &id, &count)
-        return count > 0 ? id : display
+    /// A screen's name here, and the config line for its pulse.
+    private func screen(_ place: PeerPlace) -> (name: String, pulse: String?) {
+        switch place {
+        case .here(let id):
+            return ("here:\(id)", CGDisplayIsBuiltin(id) != 0 ? "here.builtin" : "here.external")
+        case .there(let id?, let builtin):
+            // An older receiver does not say whether the display is built in.
+            // On an Apple silicon Mac the built-in screen is display 1.
+            return ("there:\(id)", builtin ?? (id == 1) ? "there.builtin" : "there.external")
+        case .there(nil, _):
+            return ("there:?", nil)
+        }
     }
 
-    private func msSince(_ time: DispatchTime) -> Int {
-        Int((DispatchTime.now().uptimeNanoseconds - time.uptimeNanoseconds) / 1_000_000)
-    }
-
-    /// Notes that the pointer is now on `screen`. `pulse` is that screen's
-    /// config name, e.g. "here.external".
-    private func arrived(_ screen: String, pulse: String?) {
-        let from = arrival?.screen ?? announced
-        guard screen != from else { return }
-        let changedMac = from.map { $0.hasPrefix("here") != screen.hasPrefix("here") } ?? false
-        arrival = (screen, (pulse.map { [$0] } ?? []) + [changedMac ? "switch_mac" : "switch_screen"], .now())
-    }
-
-    private func arrivedHere(_ id: CGDirectDisplayID) {
-        arrived("here:\(id)", pulse: CGDisplayIsBuiltin(id) != 0 ? "here.builtin" : "here.external")
-    }
-
-    /// An older receiver does not say whether the display is built in. On an
-    /// Apple silicon Mac the built-in screen is display 1.
-    private func arrivedThere(_ id: UInt32?, builtin: Bool?) {
-        guard let id else { return arrived("there:?", pulse: nil) }
-        arrived("there:\(id)", pulse: builtin ?? (id == 1) ? "there.builtin" : "there.external")
-    }
-
-    private func tick() {
-        guard HIDPPManager.shared.canPulse, let location = CGEvent(source: nil)?.location else { return }
-        if let reached = arrival, msSince(reached.at) >= settleMs {
+    private func changed(_ from: PeerPlace, _ to: PeerPlace) {
+        let reached = screen(to)
+        guard HIDPPManager.shared.canPulse else {
+            // No mouse to tell: just keep up, so nothing is announced late.
+            announced = reached.name
             arrival = nil
-            if reached.screen != announced {
-                announced = reached.screen
-                HIDPPManager.shared.pulse(reached.events)
-            }
-        }
-        if location != last {
-            if DispatchTime.now().uptimeNanoseconds < bridgeMovingPointerUntil {
-                // An action is moving the pointer (see showAllDesktops): follow
-                // it without treating its trip across the displays as an
-                // arrival. It puts the pointer back where it was.
-                last = location
-                lastMoved = .now()
-                moves += 1
-                asked = false
-                display = displayAt(location)
-                onOtherMac = false
-                otherDisplay = nil
-                return
-            }
-            let first = last.x < 0
-            last = location
-            lastMoved = .now()
-            moves += 1
-            asked = false
-            let now = displayAt(location)
-            if onOtherMac {
-                onOtherMac = false
-                otherDisplay = nil
-                actionLog("pointer: back on this Mac")
-            } else if now != display, !first {
-                actionLog("pointer: moved to another display")
-            }
-            display = now
-            if first { announced = "here:\(now)" } else { arrivedHere(now) }
             return
         }
-        guard peerConfig.role == "sender" else { return }
-        if onOtherMac {
-            ticks += 1
-            guard ticks % 3 == 0, !polling else { return }
-            polling = true
-            askQueue.async { [self] in
-                let answer = PeerSender.shared.request(type: "ping", body: "display").flatMap(peerParsePointer)
-                queue.async { [self] in
-                    polling = false
-                    guard onOtherMac, let answer, let now = answer.display, now != 0 else { return }
-                    if let before = otherDisplay, before != now {
-                        actionLog("pointer: moved to another display on the other Mac")
-                    }
-                    otherDisplay = now
-                    // Not while the other Mac may be moving its own pointer
-                    // for an action it was just handed.
-                    if DispatchTime.now().uptimeNanoseconds >= otherMacMovingPointerUntil {
-                        arrivedThere(now, builtin: answer.builtin)
-                    }
-                }
-            }
-            return
+        switch (from, to) {
+        case (.there, .here): actionLog("pointer: back on this Mac")
+        case (.here, .there): actionLog("pointer: moved to the other Mac")
+        case (.here, .here): actionLog("pointer: moved to another display")
+        case (.there(let before, _), .there(let now, _)):
+            if before != nil, before != now { actionLog("pointer: moved to another display on the other Mac") }
         }
-        guard !asked else { return }
-        let idleMs = msSince(lastMoved)
-        guard idleMs >= 120 else { return }
-        asked = true
-        let asking = moves
-        askQueue.async { [self] in
-            guard let answer = PeerSender.shared.request(type: "ping", body: "display").flatMap(peerParsePointer),
-                  answer.idleMs < 400 else { return }
-            let peerIdleMs = answer.idleMs
-            queue.async { [self] in
-                // Ignore the answer if the pointer has moved here since asking,
-                // or if the other Mac's pointer stopped before this one did:
-                // that is the pointer having just come back, not having left.
-                guard moves == asking, !onOtherMac, peerIdleMs < msSince(lastMoved) else { return }
-                onOtherMac = true
-                otherDisplay = answer.display.flatMap { $0 == 0 ? nil : $0 }
-                actionLog("pointer: moved to the other Mac")
-                arrivedThere(otherDisplay, builtin: answer.builtin)
-            }
+        let previous = arrival?.screen ?? announced
+        guard reached.name != previous else { return }
+        let changedMac = previous.map { $0.hasPrefix("here") != reached.name.hasPrefix("here") } ?? false
+        arrival = (reached.name, (reached.pulse.map { [$0] } ?? []) + [changedMac ? "switch_mac" : "switch_screen"])
+        changes += 1
+        let mine = changes
+        queue.asyncAfter(deadline: .now() + .milliseconds(settleMs)) { [self] in
+            guard mine == changes, let settled = arrival else { return }
+            arrival = nil
+            guard settled.screen != announced else { return }
+            announced = settled.screen
+            HIDPPManager.shared.pulse(settled.events)
         }
     }
 }
 
-let pointerWatcher = PointerWatcher()
-pointerWatcher.start()
+let screenAnnouncer = ScreenAnnouncer()
+screenAnnouncer.start()
 
 // Accessibility is what lets the bridge press keys for an action, and what the
 // placeholder tap needs. Without it, keep retrying so the grant takes effect

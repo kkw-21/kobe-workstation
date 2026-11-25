@@ -126,7 +126,7 @@ struct Status {
     /// True when the pointer is on this Mac, nil when the other Mac is unknown.
     var pointerHere: Bool? {
         guard let peer else { return nil }
-        return local.idleMs <= peer.idleMs + peerAgeMs
+        return !peerPointerIsThere(localIdleMs: local.idleMs, peerIdleMs: peer.idleMs + peerAgeMs)
     }
 }
 
@@ -165,7 +165,7 @@ func gatherLocal() -> MacState {
     state.name = Host.current().localizedName ?? "This Mac"
     state.role = role
     (state.keyboard, state.mouse) = externalDevices()
-    state.idleMs = PeerCursorTracker.shared.idleMs
+    state.idleMs = PeerPointer.shared.idleMs
     state.version = installedVersion()
 
     if FileManager.default.fileExists(atPath: "\(launchAgentsDir)/\(mouseLabel).plist") {
@@ -608,7 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The two menus exchange status on their own port, beside the bridges.
         peerChannel = 2
-        PeerCursorTracker.shared.start()
+        PeerPointer.shared.start()
         peerStatusProvider = {
             exchangeLock.lock()
             defer { exchangeLock.unlock() }
@@ -875,7 +875,7 @@ let app = NSApplication.shared
 // check the layout without opening the menu.
 if let flag = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > flag + 1 {
     peerChannel = 2
-    PeerCursorTracker.shared.start()
+    PeerPointer.shared.start()
     let panel = StatusPanel(frame: .zero)
     panel.appearance = NSAppearance(named: CommandLine.arguments.contains("--light") ? .aqua : .darkAqua)
     panel.update(gatherStatus(), busy: nil)

@@ -203,9 +203,8 @@ swipe.mm     = 8                    # travel that makes a hold a swipe
 pulse.switch_screen = 4             # haptic tick when the pointer changes display
 ```
 
-`view:desktops` opens Mission Control and expands the desktops bar on every
-display, so each desktop shows a preview instead of only its name; the same
-press again closes it. `view:windows` and `view:desktop` show the front app's
+`view:desktops` opens Mission Control with the pointer in place. Press it again to close
+the overview, or move to the desktops bar to expand the previews. `view:windows` and `view:desktop` show the front app's
 windows and the bare desktop. On an MX Master 4 the bridge can also drive the
 haptic motor: `pulse.swipe` and `pulse.other_mac` (a press that ran on the
 other Mac) take a pattern number from 0 to 14.

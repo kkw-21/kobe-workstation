@@ -7,7 +7,7 @@
 //   app:<name>     open or activate an app
 //   url:<address>  open a URL
 //   run:<command>  run a shell command
-//   view:<what>    desktops  Mission Control with every desktop's preview open
+//   view:<what>    desktops  Mission Control at the current pointer position
 //                  windows   the front app's windows
 //                  desktop   move the windows aside to show the desktop
 //                  (the same action again closes the view)
@@ -135,53 +135,6 @@ private func missionControl(_ view: String? = nil) {
     runProcess("/usr/bin/open", ["-a", "Mission Control"] + (view.map { ["--args", $0] } ?? []))
 }
 
-/// While Mission Control is up, the Dock owns extra windows above the desktop.
-func missionControlIsOpen() -> Bool {
-    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-    return windows.contains {
-        ($0[kCGWindowOwnerName as String] as? String) == "Dock" && ($0[kCGWindowLayer as String] as? Int ?? -1) > 0
-    }
-}
-
-/// Until this time (DispatchTime uptime, in nanoseconds) the pointer is being
-/// moved by an action, not by the person. Whoever watches the pointer should
-/// not read meaning into where it goes. Written by the action, read elsewhere.
-nonisolated(unsafe) var bridgeMovingPointerUntil: UInt64 = 0
-
-private func movePointer(to point: CGPoint) {
-    CGWarpMouseCursorPosition(point)
-    CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: .mouseMoved,
-            mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
-}
-
-/// Opens Mission Control and expands the desktops bar on every display.
-/// macOS shows that bar as bare names until the pointer touches the top edge,
-/// so the pointer is sent there for a moment and then put back.
-func showAllDesktops() {
-    if missionControlIsOpen() {
-        actionLog("view:desktops: Mission Control is open, closing it")
-        missionControl()
-        return
-    }
-    guard let home = CGEvent(source: nil)?.location else { return }
-    bridgeMovingPointerUntil = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
-    defer { bridgeMovingPointerUntil = DispatchTime.now().uptimeNanoseconds + 200_000_000 }
-    missionControl()
-    for _ in 0..<40 where !missionControlIsOpen() { usleep(25_000) }
-    usleep(400_000)   // let the opening animation settle, or the touch is ignored
-    var displays = [CGDirectDisplayID](repeating: 0, count: 8)
-    var count: UInt32 = 0
-    CGGetActiveDisplayList(8, &displays, &count)
-    for display in displays.prefix(Int(count)) {
-        let bounds = CGDisplayBounds(display)
-        movePointer(to: CGPoint(x: bounds.midX, y: bounds.minY + 40))
-        usleep(40_000)
-        movePointer(to: CGPoint(x: bounds.midX, y: bounds.minY + 2))
-        usleep(120_000)
-    }
-    movePointer(to: home)
-}
-
 /// Runs one action line. Returns false when the line cannot be understood.
 @discardableResult
 func runAction(_ action: String, label: String) -> Bool {
@@ -216,7 +169,7 @@ func runAction(_ action: String, label: String) -> Bool {
         runProcess("/bin/zsh", ["-c", value])
     case "view":
         switch value.lowercased() {
-        case "desktops": showAllDesktops()
+        case "desktops": missionControl()
         case "windows": missionControl("2")
         case "desktop": missionControl("1")
         default:
