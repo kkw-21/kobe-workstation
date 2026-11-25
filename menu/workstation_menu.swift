@@ -605,7 +605,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let panelItem = NSMenuItem()
     private let badgeDot = NSView()
 
+    private var boardSpaceObserver: NSObjectProtocol?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if isSender { boardSpaceObserver = BoardSpaceInbox.listen() }
         // The two menus exchange status on their own port, beside the bridges.
         peerChannel = 2
         PeerPointer.shared.start()
@@ -615,10 +617,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return localEncoded
         }
         peerStatusReceived = { text in
+            if text.hasPrefix("select-space:") {
+                let parts = text.split(separator: ":").map(String.init)
+                guard peerConfig.role == "receiver", parts.count == 3, UUID(uuidString: parts[1]) != nil else { return }
+                let deadline = ProcessInfo.processInfo.systemUptime + 1
+                DispatchQueue.main.async {
+                    guard ProcessInfo.processInfo.systemUptime <= deadline else { return }
+                    _ = selectDesktop(parts[1], parts[2])
+                }
+                return
+            }
             exchangeLock.lock()
             peerReport = (text, Date())
             exchangeLock.unlock()
         }
+        peerDesktopAction = { peerConfig.role == "receiver" ? handlePeerDesktopAction($0) : "invalid" }
         peerDeskProvider = { deskEncoded() }
         usageStart()
         peerLinkStart { _, _ in }
@@ -898,6 +911,15 @@ if let flag = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.ar
     exit(0)
 }
 
+if CommandLine.arguments.count == 6, CommandLine.arguments[1] == "--board-space" {
+    peerChannel = 2
+    let a = CommandLine.arguments
+    let result = a[2] == "local" ? BoardSpaceInbox.request(a[3], a[4], a[5]) : switchFromBoard(a[2], a[3], a[4], a[5])
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:result))
+    exit(0)
+}
+
+signal(SIGPIPE, SIG_IGN)
 let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.accessory)

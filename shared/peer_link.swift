@@ -82,6 +82,7 @@ nonisolated(unsafe) var peerStatusReceived: ((String) -> Void)?
 
 /// Answers a "desk" request with this Mac's displays and desktops (see
 /// menu/desk.swift). A bridge that sets no provider does not answer.
+nonisolated(unsafe) var peerDesktopAction: ((String) -> String)?
 nonisolated(unsafe) var peerDeskProvider: (() -> String)?
 
 /// Largest packet read. A desk answer is a few kilobytes; everything else is
@@ -559,6 +560,8 @@ final class PeerReceiver {
         case "stat":
             peerStatusReceived?(packet.body)
             return peerStatusProvider?() ?? "-"
+        case "desktop-action":
+            return peerDesktopAction?(packet.body)
         case "desk":
             return peerDeskProvider?()
         case "evt":
