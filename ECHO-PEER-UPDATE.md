@@ -4,6 +4,27 @@
 
 适用于已和主机配对、角色为 `receiver` 的 Apple 芯片 Mac。先保存打开的工作，再将下面整段复制到那台电脑的「终端」。下载需要有这两个私有仓库读取权限的 GitHub 账户。首次运行可能会分别要求 GitHub 下载授权和 Echo 账户登录。
 
+## 已经运行接收端：通过 GitHub 同步源码并核对安装
+
+在另一台 Mac 的终端执行下面一行。它使用现有 GitHub 登录，只拉取两套 Git 源码并检查安装路径及签名。正在运行的应用、Echo 登录和配对配置继续使用。
+
+```zsh
+f=$(mktemp -t echo-repo-sync) && gh api -H 'Accept: application/vnd.github.raw+json' 'repos/kkw-21/kobe-workstation/contents/sync-echo-peer-sources.zsh?ref=fix%2Fworkstation-peer-desktop-1.1.1' > "$f" && /bin/zsh "$f"
+```
+
+本版共同标签为 `workstation-peer-20261124.2`：
+
+| 接收端仓库 | 该标签的准确提交 | 对应应用 |
+| --- | --- | --- |
+| kkw-21/kobe-workstation | `e17c33518e7b36286798b3299bf7ef371cdbc1d7` | Kobe Workstation 菜单栏 |
+| Atlas-Graph-Academy/echo-desktop | `5addb968d3cc8ba8c68466302ecccefc0413b0f5` | Echo Local 1.1.1（46） |
+
+默认查找 `~/kobe-workstation` 和 `~/echo-desktop`。已有 checkout 若在其他分支或有改动，会从该仓库分出一个独立的发布工作目录；找不到仓库时会从 GitHub 克隆。发布目录位于 `~/Developer/TRMNL-Workstation/workstation-peer-20261124.2/`，再次运行会复用。已有仓库位于别处时，可设置 `KOBE_WORKSTATION_REPO` 和 `ECHO_DESKTOP_REPO` 指向实际路径。
+
+两行「与配套的签名发布包一致」表示这台 Mac 磁盘上的两个 App 都与本版相符。发现差异时，脚本报告路径和版本并退出。正常的 Workstation 自动更新器有自己的 checkout 和分支，脚本会列出它的位置。若该 checkout 的 main 尚未包含此发布提交，后续从 main 重建可能覆盖本版菜单栏应用，源码核对命令本身不会改变自动更新策略。
+
+## 需要更换安装包时
+
 如果上一版已装好，GitHub CLI 已可用，可以直接在接收端终端运行这一行：
 
 ```zsh
