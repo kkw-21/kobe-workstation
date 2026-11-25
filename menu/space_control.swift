@@ -4,28 +4,6 @@ import ApplicationServices
 import Carbon.HIToolbox
 import ScreenCaptureKit
 
-private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
-    var value: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
-    return value
-}
-
-private func children(_ element: AXUIElement) -> [AXUIElement] {
-    attribute(element, "AXChildren") as? [AXUIElement] ?? []
-}
-
-private func child(_ element: AXUIElement, _ id: String) -> AXUIElement? {
-    children(element).first { attribute($0, "AXIdentifier") as? String == id }
-}
-
-// Newer macOS exposes mc.display on WindowManager, older versions under Dock's mc.
-private func overviewSections(_ dock: AXUIElement) -> [AXUIElement] {
-    let manager = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager")
-        .first.map { AXUIElementCreateApplication($0.processIdentifier) }
-    let modern = manager.map(children) ?? []
-    let legacy = child(dock, "mc").map(children) ?? []
-    return (modern + legacy).filter { attribute($0, "AXIdentifier") as? String == "mc.display" || attribute($0, "AXDisplayID") != nil }
-}
 private func overviewOpen(_ dock: AXUIElement) -> Bool { child(dock, "mc") != nil || !overviewSections(dock).isEmpty }
 private func overviewSection(_ dock: AXUIElement, _ screen: CGDirectDisplayID) -> AXUIElement? {
     overviewSections(dock).first { (attribute($0, "AXDisplayID") as? NSNumber)?.uint32Value == screen }
@@ -41,7 +19,7 @@ private func closeOverview(_ dock: AXUIElement) {
 }
 
 private func liveSpaces(_ display: String) -> [[String: Any]] {
-    let screens = deskRead()["displays"] as? [[String: Any]] ?? []
+    let screens = deskRead(verifyWindows:false)["displays"] as? [[String: Any]] ?? []
     return screens.first { $0["uuid"] as? String == display }?["spaces"] as? [[String: Any]] ?? []
 }
 
@@ -72,13 +50,9 @@ private func quickSelect(_ display: String, _ screen: CGDirectDisplayID, _ space
           let destination = spaces.firstIndex(where: { $0["uuid"] as? String == space }),
           abs(destination-current) == 1 else { return false }
     let bounds = CGDisplayBounds(screen)
-    guard let original = CGEvent(source:nil)?.location else { return false }
-    let moved = !bounds.contains(original)
-    let point = moved ? CGPoint(x:bounds.midX,y:bounds.midY) : original
-    if moved && CGWarpMouseCursorPosition(point) != .success { return false }
-    defer {
-        if moved, CGEvent(source:nil)?.location == point { CGWarpMouseCursorPosition(original) }
-    }
+    // A Dock swipe is routed by the physical pointer. Other displays use
+    // the display-specific accessibility action below.
+    guard let point = CGEvent(source:nil)?.location, bounds.contains(point) else { return false }
     guard flickSpace(direction:destination-current, at:point) else { return false }
     for _ in 0..<40 {
         Thread.sleep(forTimeInterval:0.012)
@@ -198,7 +172,7 @@ func switchFromBoard(_ side: String, _ machine: String, _ display: String, _ spa
     }
     guard ["ok","requested"].contains(status) else { return ["error":status] }
     for _ in 0..<24 {
-        if var reading = read(), target(reading)?["current"] as? Bool == true {
+        if var reading = read(), reading["overview"] as? Bool != true, target(reading)?["current"] as? Bool == true {
             reading.removeValue(forKey:"usage")
             reading["local"] = !remote
             return ["reading":reading]
@@ -318,12 +292,6 @@ private func createDesktop(_ display:String, _ screen:CGDirectDisplayID) -> Stri
         return "unconfirmed"
     }
     return "create-failed"
-}
-
-@_silgen_name("_AXUIElementGetWindow") private func windowNumber(_ el:AXUIElement,_ id:UnsafeMutablePointer<CGWindowID>) -> AXError
-private func windowID(_ el:AXUIElement) -> CGWindowID? {
-    var id:CGWindowID = 0
-    return windowNumber(el,&id) == .success && id != 0 ? id : nil
 }
 
 @_silgen_name("boardMoveWindow") private func moveWindow(_ window:UInt32,_ space:UInt64)
@@ -446,6 +414,7 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
 @available(macOS 14.0, *)
 private func desktopSnapshot(_ display:String,_ screen:CGDirectDisplayID,_ space:String,_ requestAccess:Bool) -> String {
     func matches() -> Bool { liveSpaces(display).contains { $0["uuid"] as? String == space && $0["current"] as? Bool == true } }
+    guard !deskOverviewVisible() else { return "overview" }
     guard matches() else { return "inactive" }
     guard CGPreflightScreenCaptureAccess() || (requestAccess && CGRequestScreenCaptureAccess()) else { return "recording" }
     let done = DispatchSemaphore(value:0)
@@ -479,6 +448,7 @@ private func desktopSnapshot(_ display:String,_ screen:CGDirectDisplayID,_ space
         }
     }
     guard done.wait(timeout:.now()+3) == .success else { return "capture" }
+    guard !deskOverviewVisible() else { return "overview" }
     return matches() ? result : "inactive"
 }
 
@@ -557,8 +527,14 @@ private func boardAction(_ side:String,_ machine:String,_ display:String,_ actio
     }
     if action.hasPrefix("snapshot"), status.hasPrefix("jpeg:") { return ["jpeg":String(status.dropFirst(5))] }
     guard status == "ok" || status.hasPrefix("created:") else { return ["error":status] }
-    guard var reading = local ? deskRead() : readPeer() else { return ["error":"unconfirmed"] }
-    reading.removeValue(forKey:"usage")
-    reading["local"] = local
-    return ["reading":reading,"created":String(status.dropFirst("created:".count))]
+    for _ in 0..<24 {
+        guard var reading = local ? deskRead() : readPeer() else { return ["error":"unconfirmed"] }
+        if reading["overview"] as? Bool != true {
+            reading.removeValue(forKey:"usage")
+            reading["local"] = local
+            return ["reading":reading,"created":String(status.dropFirst("created:".count))]
+        }
+        Thread.sleep(forTimeInterval:0.12)
+    }
+    return ["error":"unconfirmed"]
 }

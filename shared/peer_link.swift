@@ -83,6 +83,7 @@ nonisolated(unsafe) var peerStatusReceived: ((String) -> Void)?
 /// Answers a "desk" request with this Mac's displays and desktops (see
 /// menu/desk.swift). A bridge that sets no provider does not answer.
 nonisolated(unsafe) var peerDesktopAction: ((String) -> String)?
+nonisolated(unsafe) var peerNotchProvider: ((Data) -> Data?)?
 nonisolated(unsafe) var peerDeskProvider: (() -> String)?
 
 /// Largest packet read. A desk answer is a few kilobytes; everything else is
@@ -192,6 +193,20 @@ struct PeerPacket {
 
 private func peerKey() -> SymmetricKey {
     SymmetricKey(data: Data(peerConfig.secret.utf8))
+}
+
+// Desk telemetry is authenticated. Notch requests and responses additionally need confidentiality.
+private func notchKey(_ direction: String) -> SymmetricKey {
+    HKDF<SHA256>.deriveKey(inputKeyMaterial:peerKey(), info:Data(("TRMNL/notch/v1/" + direction).utf8), outputByteCount:32)
+}
+func sealNotch(_ data: Data, direction: String) -> String? {
+    guard data.count <= 5500, let sealed = try? AES.GCM.seal(data, using:notchKey(direction)) else { return nil }
+    return sealed.combined?.base64EncodedString()
+}
+func openNotch(_ text: String, direction: String) -> Data? {
+    guard text.count < 8000, let data = Data(base64Encoded:text),
+          let box = try? AES.GCM.SealedBox(combined:data) else { return nil }
+    return try? AES.GCM.open(box, using:notchKey(direction))
 }
 
 func peerEncode(type: String, nonce: String = UUID().uuidString, body: String) -> (text: String, nonce: String) {
@@ -446,6 +461,10 @@ final class PeerReceiver {
             return peerStatusProvider?() ?? "-"
         case "desktop-action":
             return peerDesktopAction?(packet.body)
+        case "notch":
+            guard peerConfig.role == "receiver", let data = openNotch(packet.body, direction:"request"),
+                  let response = peerNotchProvider?(data) else { return nil }
+            return sealNotch(response, direction:"response")
         case "desk":
             return peerDeskProvider?()
         case "evt":

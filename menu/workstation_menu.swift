@@ -632,6 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             exchangeLock.unlock()
         }
         peerDesktopAction = { peerConfig.role == "receiver" ? handlePeerDesktopAction($0) : "invalid" }
+        peerNotchProvider = receivePeerNotch
         peerDeskProvider = { deskEncoded() }
         usageStart()
         peerLinkStart { _, _ in }

@@ -36,9 +36,80 @@ private func deskSpaceID(_ space: [String: Any]) -> String? {
     return "managed-\(id.stringValue)"
 }
 
+@_silgen_name("_AXUIElementGetWindow") private func windowNumber(_ el:AXUIElement,_ id:UnsafeMutablePointer<CGWindowID>) -> AXError
+func windowID(_ el:AXUIElement) -> CGWindowID? {
+    var id:CGWindowID = 0
+    return windowNumber(el,&id) == .success && id != 0 ? id : nil
+}
+
+// Space type describes the container. Confirm the exact owning window before
+// reporting an app as full screen, including when the app has other windows.
+private func confirmedFullscreen(_ space: [String: Any]) -> Bool {
+    guard space["type"] as? Int == 4,
+          let pid = space["pid"] as? pid_t, pid > 0,
+          let owner = space["fs_wid"] as? CGWindowID, owner != 0,
+          AXIsProcessTrusted() else { return false }
+    let tiles = (space["TileLayoutManager"] as? [String: Any])?["TileSpaces"] as? [[String: Any]]
+    if let tiles, tiles.count > 1 { return false }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.12)
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+          let windows = value as? [AXUIElement],
+          let window = windows.first(where: { windowID($0) == owner }) else { return false }
+    AXUIElementSetMessagingTimeout(window, 0.12)
+    return AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &value) == .success
+        && value as? Bool == true
+}
+
+func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+    return value
+}
+
+func children(_ element: AXUIElement) -> [AXUIElement] {
+    attribute(element, "AXChildren") as? [AXUIElement] ?? []
+}
+
+func child(_ element: AXUIElement, _ id: String) -> AXUIElement? {
+    children(element).first { attribute($0, "AXIdentifier") as? String == id }
+}
+
+// Newer macOS exposes mc.display on WindowManager, older versions under Dock's mc.
+func overviewSections(_ dock: AXUIElement) -> [AXUIElement] {
+    let manager = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager")
+        .first.map { AXUIElementCreateApplication($0.processIdentifier) }
+    let modern = manager.map(children) ?? []
+    let legacy = child(dock, "mc").map(children) ?? []
+    return (modern + legacy).filter { attribute($0, "AXIdentifier") as? String == "mc.display" || attribute($0, "AXDisplayID") != nil }
+}
+// During entry/exit the full-display Dock surfaces can precede or outlive
+// the AX tree. A normal Dock bar or tooltip occupies only part of a screen.
+func deskOverviewVisible() -> Bool {
+    let bounds = NSScreen.screens.compactMap { screen in
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID).map(CGDisplayBounds)
+    }
+    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+    let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
+    if windows.contains(where: { window in
+        guard window[kCGWindowOwnerName as String] as? String == "Dock",
+              let level = window[kCGWindowLayer as String] as? Int, [dockLevel, dockLevel - 2].contains(level),
+              let box = window[kCGWindowBounds as String] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: box as CFDictionary) else { return false }
+        return bounds.contains(rect)
+    }) { return true }
+    guard AXIsProcessTrusted(),
+          let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return false }
+    return overviewSections(AXUIElementCreateApplication(dock.processIdentifier)).contains {
+        attribute($0,"AXIdentifier") as? String == "mc.display"
+    }
+}
+
 /// One reading of this Mac. Main thread only (NSScreen). Coordinates are
 /// AppKit's: points, y growing upward, origin at the main display.
-func deskRead() -> [String: Any] {
+func deskRead(verifyWindows: Bool = true) -> [String: Any] {
+    let inOverview = verifyWindows && deskOverviewVisible()
     var screens: [String: [String: Any]] = [:]
     var mainUUID = ""
     for screen in NSScreen.screens {
@@ -61,12 +132,16 @@ func deskRead() -> [String: Any] {
         let current = (entry["Current Space"] as? [String: Any]).flatMap(deskSpaceID)
         display["spaces"] = (entry["Spaces"] as? [[String: Any]] ?? []).compactMap { space -> [String: Any]? in
             guard let uuid = deskSpaceID(space) else { return nil }
-            return ["uuid": uuid, "managedID": (space["ManagedSpaceID"] ?? space["id64"]) as? NSNumber ?? 0, "fullscreen": (space["type"] as? Int ?? 0) != 0, "current": uuid == current]
+            // Older peers and desktop actions use this bit to protect non-user Spaces.
+            let special = space["type"] as? Int != 0
+            var reading: [String: Any] = ["uuid": uuid, "managedID": (space["ManagedSpaceID"] ?? space["id64"]) as? NSNumber ?? 0, "fullscreen": special, "current": uuid == current]
+            if special && verifyWindows && !inOverview { reading["appFullscreen"] = confirmedFullscreen(space) }
+            return reading
         }
         displays.append(display)
     }
     displays.sort { ($0["x"] as? Int ?? 0, $0["y"] as? Int ?? 0) < ($1["x"] as? Int ?? 0, $1["y"] as? Int ?? 0) }
-    return ["snapshotVersion": 1, "desktopActions": 1, "spaceControl": AXIsProcessTrusted(), "machine": deskMachineName(), "rev": installedVersion(), "displays": displays]
+    return ["notchRelay":1, "overview": inOverview || (verifyWindows && deskOverviewVisible()), "snapshotVersion": 1, "desktopActions": 1, "spaceControl": AXIsProcessTrusted(), "machine": deskMachineName(), "rev": installedVersion(), "displays": displays]
 }
 
 private let deskLock = NSLock()
@@ -143,4 +218,56 @@ func deskReport(askPeer: Bool) {
     guard askPeer, let reply = PeerSender.shared.request(type: "desk", body: "-"),
           let reading = Data(base64Encoded: reply) else { return }
     deskPost("peer", reading, local: false)
+    if let remote = try? JSONSerialization.jsonObject(with:reading) as? [String:Any],
+       remote["notchRelay"] as? Int == 1 { exchangePeerNotch() }
+}
+
+private let notchDirectory = URL.applicationSupportDirectory.appendingPathComponent("TRMNL Workstation")
+
+private func validNotchLease(_ data: Data) -> [String:Any]? {
+    guard let object = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+          let until = object["until"] as? Double,
+          (0...65000).contains(until - Date().timeIntervalSince1970 * 1000),
+          object["nonce"] is String else { return nil }
+    return object
+}
+
+@MainActor private var lastEchoWake: String?
+
+/// A verified request from the paired board may start Echo once per login.
+/// Echo itself checks its local account and owns the login window and Keychain.
+@MainActor private func wakeEchoForLogin(_ nonce: String) {
+    guard lastEchoWake != nonce else { return }
+    lastEchoWake = nonce
+    let id = "com.echomem.desktop.local"
+    guard NSRunningApplication.runningApplications(withBundleIdentifier:id).isEmpty else { return }
+    let installed = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop/Echo Local.app")
+    guard let url = Bundle(url:installed)?.bundleIdentifier == id ? installed
+        : NSWorkspace.shared.urlForApplication(withBundleIdentifier:id) else { return }
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = false
+    NSWorkspace.shared.openApplication(at:url, configuration:config) { _,_ in }
+}
+
+func receivePeerNotch(_ request: Data) -> Data? {
+    guard let lease = validNotchLease(request), lease["machine"] as? String == deskMachineName() else { return nil }
+    do {
+        try FileManager.default.createDirectory(at:notchDirectory, withIntermediateDirectories:true, attributes:[.posixPermissions:0o700])
+        try request.write(to:notchDirectory.appendingPathComponent("notch-request.json"), options:.atomic)
+        if lease["promptLogin"] as? Bool == true, let nonce = lease["nonce"] as? String {
+            DispatchQueue.main.async { wakeEchoForLogin(nonce) }
+        }
+        let response = try Data(contentsOf:notchDirectory.appendingPathComponent("notch-response.json"))
+        guard let report = try JSONSerialization.jsonObject(with:response) as? [String:Any],
+              report["nonce"] as? String == lease["nonce"] as? String else { return nil }
+        return response
+    } catch { return nil }
+}
+
+private func exchangePeerNotch() {
+    guard let data = try? Data(contentsOf:notchDirectory.appendingPathComponent("peer-request.json")),
+          validNotchLease(data) != nil, let query = sealNotch(data,direction:"request"),
+          let reply = PeerSender.shared.request(type:"notch",body:query,attempts:1),
+          let reading = openNotch(reply,direction:"response") else { return }
+    try? reading.write(to:notchDirectory.appendingPathComponent("peer-response.json"), options:.atomic)
 }
