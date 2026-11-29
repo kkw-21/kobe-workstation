@@ -39,6 +39,7 @@ import Foundation
 
 setbuf(stderr, nil)
 peerChannel = 1
+AccessoryRouter.configureRole()
 
 if let flag = CommandLine.arguments.firstIndex(of: "--pulse") {
     guard CommandLine.arguments.count > flag + 1, let pattern = UInt8(CommandLine.arguments[flag + 1]),
@@ -203,7 +204,7 @@ func performLocal(_ name: String, origin: String) {
 }
 
 func handleLocalPress(_ name: String) {
-    if peerConfig.role == "sender", peerForward(button: name) {
+    if AccessoryRouter.shared.forward(name) {
         actionLog("mouse \(name) -> handled by the other Mac")
         HIDPPManager.shared.pulse("other_mac")
         return
@@ -276,6 +277,12 @@ reloadTimer.resume()
 peerLinkStart { name, _ in
     workQueue.async { performLocal(name, origin: "from the other Mac") }
 }
+
+if peerConfig.accessoriesOnly && peerConfig.role == "receiver" {
+    actionLog("mouse: accessory receiver ready, no local input tap")
+    dispatchMain()
+}
+AccessoryRouter.shared.start()
 
 // Buttons read straight from the mouse this Mac is connected to.
 HIDPPManager.shared.setup = { stateQueue.sync { wantedSetup } }

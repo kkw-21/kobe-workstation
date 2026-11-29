@@ -38,8 +38,10 @@ struct PeerConfig {
     var activity = "cursor"     // cursor | session | hid
     var boardURL = "http://127.0.0.1:4317"   // sender only: the TRMNL board, see menu/desk.swift
 
-    static func load() -> PeerConfig {
-        let path = ProcessInfo.processInfo.environment["KOBE_WORKSTATION_PEER_CONF"]
+    var accessoriesOnly = false
+
+    static func load(path specified: String? = nil) -> PeerConfig {
+        let path = specified ?? ProcessInfo.processInfo.environment["KOBE_WORKSTATION_PEER_CONF"]
             ?? "\(NSHomeDirectory())/.config/kobe-workstation/peer.conf"
         var config = PeerConfig()
         guard let contents = try? String(contentsOfFile: path, encoding: .utf8) else {
@@ -65,7 +67,7 @@ struct PeerConfig {
     }
 }
 
-let peerConfig = PeerConfig.load()
+var peerConfig = PeerConfig.load()
 
 /// Each bridge talks on its own UDP port: the configured port plus its channel.
 /// Set this before starting the link. 0 = VN11 remote, 1 = mouse buttons.
@@ -172,6 +174,7 @@ final class PeerPointer {
     }
 
     /// How long ago the person last moved this Mac's pointer.
+    var movementIdleMs: Int? { queue.sync { moves > 0 ? msSince(lastMoved) : nil } }
     var idleMs: Int { queue.sync { msSince(lastMoved) } }
     /// The display this Mac's pointer is on.
     var display: UInt32 { queue.sync { hereDisplay } }
@@ -311,8 +314,10 @@ struct PeerPacket {
     let body: String
 }
 
-private func peerKey() -> SymmetricKey {
-    SymmetricKey(data: Data(peerConfig.secret.utf8))
+private func peerKey(_ config: PeerConfig = peerConfig) -> SymmetricKey {
+    let base = SymmetricKey(data: Data(config.secret.utf8))
+    guard config.accessoriesOnly else { return base }
+    return HKDF<SHA256>.deriveKey(inputKeyMaterial: base, info: Data("workstation/accessory/v1/\(peerChannel)".utf8), outputByteCount: 32)
 }
 
 // Desk telemetry is authenticated. Notch requests and responses additionally need confidentiality.
@@ -329,15 +334,15 @@ func openNotch(_ text: String, direction: String) -> Data? {
     return try? AES.GCM.open(box, using:notchKey(direction))
 }
 
-func peerEncode(type: String, nonce: String = UUID().uuidString, body: String) -> (text: String, nonce: String) {
+func peerEncode(type: String, nonce: String = UUID().uuidString, body: String, config: PeerConfig = peerConfig) -> (text: String, nonce: String) {
     let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
     let signed = "ER1 \(type) \(timestamp) \(nonce) \(body)"
-    let mac = HMAC<SHA256>.authenticationCode(for: Data(signed.utf8), using: peerKey())
+    let mac = HMAC<SHA256>.authenticationCode(for: Data(signed.utf8), using: peerKey(config))
     let hex = mac.map { String(format: "%02x", $0) }.joined()
     return ("\(signed) \(hex)", nonce)
 }
 
-func peerDecode(_ text: String) -> PeerPacket? {
+func peerDecode(_ text: String, config: PeerConfig = peerConfig) -> PeerPacket? {
     let parts = text.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
     guard parts.count == 6, parts[0] == "ER1", let timestamp = Int64(parts[2]) else { return nil }
     let signed = parts[0..<5].joined(separator: " ")
@@ -349,7 +354,7 @@ func peerDecode(_ text: String) -> PeerPacket? {
         macBytes.append(byte)
         index = next
     }
-    guard HMAC<SHA256>.isValidAuthenticationCode(Data(macBytes), authenticating: Data(signed.utf8), using: peerKey()) else {
+    guard HMAC<SHA256>.isValidAuthenticationCode(Data(macBytes), authenticating: Data(signed.utf8), using: peerKey(config)) else {
         return nil
     }
     let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -361,6 +366,9 @@ func peerDecode(_ text: String) -> PeerPacket? {
 
 final class PeerSender {
     static let shared = PeerSender()
+    let config: PeerConfig
+    init(config: PeerConfig = peerConfig) { self.config = config }
+
     private var socketFD: Int32 = -1
     private var downUntil = Date.distantPast
     // Unanswered requests in a row. Wi-Fi between two Macs has slow moments,
@@ -377,7 +385,7 @@ final class PeerSender {
         hints.ai_family = AF_UNSPEC
         hints.ai_socktype = SOCK_DGRAM
         var result: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(peerConfig.peerHost, String(peerPort), &hints, &result) == 0, let first = result else {
+        guard getaddrinfo(config.peerHost, String(Int(config.port) + Int(peerChannel)), &hints, &result) == 0, let first = result else {
             return false
         }
         defer { freeaddrinfo(result) }
@@ -386,8 +394,8 @@ final class PeerSender {
             let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
             if fd >= 0 {
                 if connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0 {
-                    var timeout = timeval(tv_sec: peerConfig.timeoutMs / 1000,
-                                          tv_usec: Int32((peerConfig.timeoutMs % 1000) * 1000))
+                    var timeout = timeval(tv_sec: config.timeoutMs / 1000,
+                                          tv_usec: Int32((config.timeoutMs % 1000) * 1000))
                     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
                     socketFD = fd
                     return true
@@ -410,13 +418,13 @@ final class PeerSender {
     func request(type: String, body: String, attempts: Int = 1) -> String? {
         lock.lock()
         defer { lock.unlock() }
-        guard !peerConfig.secret.isEmpty, !peerConfig.peerHost.isEmpty else { return nil }
+        guard !config.secret.isEmpty, !config.peerHost.isEmpty else { return nil }
         guard Date() >= downUntil else { return nil }
         guard openSocket() else {
             downUntil = Date().addingTimeInterval(10)
             return nil
         }
-        let (text, nonce) = peerEncode(type: type, body: body)
+        let (text, nonce) = peerEncode(type: type, body: body, config: config)
         var buffer = [UInt8](repeating: 0, count: peerMaxPacket)
         for _ in 0..<max(1, attempts) {
             let sent = text.withCString { send(socketFD, $0, strlen($0), 0) }
@@ -425,7 +433,7 @@ final class PeerSender {
             for _ in 0..<4 {
                 let count = recv(socketFD, &buffer, buffer.count, 0)
                 guard count > 0 else { break }
-                guard let reply = peerDecode(String(decoding: buffer[0..<count], as: UTF8.self)),
+                guard let reply = peerDecode(String(decoding: buffer[0..<count], as: UTF8.self), config: config),
                       reply.type == "ack", reply.body.hasPrefix("\(nonce):") else { continue }
                 misses = 0
                 return String(reply.body.dropFirst(nonce.count + 1))
@@ -563,10 +571,17 @@ final class PeerReceiver {
     }
 
     private func handle(_ packet: PeerPacket) -> String? {
+        if peerConfig.accessoriesOnly && !["ping", "evt"].contains(packet.type) { return nil }
         switch packet.type {
         case "ping":
             // Body "display" also asks which display the pointer is on. An
             // answer never contains a space, so the two are joined by a comma.
+            if packet.body == "ready", peerConfig.accessoriesOnly {
+                return CGPreflightPostEventAccess() ? "ready" : "needs-accessibility"
+            }
+            if packet.body == "motion" {
+                return PeerPointer.shared.movementIdleMs.map { "idle=\($0)" } ?? "waiting"
+            }
             if packet.body == "display" {
                 let display = PeerPointer.shared.display
                 return "idle=\(peerLocalIdleMs()),display=\(display),builtin=\(CGDisplayIsBuiltin(display) != 0 ? 1 : 0)"
@@ -588,6 +603,10 @@ final class PeerReceiver {
             guard fields.count == 3, let senderIdleMs = Int(fields[2]) else { return nil }
             let button = fields[0]
             let phase = fields[1]
+            if peerConfig.accessoriesOnly {
+                guard phase == "tap", accessoryButtonAllowed(button, channel: peerChannel) else { return "declined" }
+                guard CGPreflightPostEventAccess() else { return "needs-accessibility" }
+            }
             if phase == "up" {
                 guard heldHere.remove(button) != nil else { return "declined" }
             } else {
@@ -605,6 +624,18 @@ final class PeerReceiver {
             return nil
         }
     }
+}
+
+// Keep the accessory-only listener confined to the physical controls we divert.
+func accessoryButtonAllowed(_ name: String, channel: UInt16) -> Bool {
+    if channel == 0 {
+        return ["ok", "center_tap", "left", "right", "right_double", "up", "up_double",
+                "down", "down_double", "function", "function_double", "shutter", "zoom_in", "zoom_out"].contains(name)
+    }
+    guard channel == 1 else { return false }
+    let buttons = ["back", "forward", "gesture", "middle", "mode_shift", "haptic"]
+    if buttons.contains(name) { return true }
+    return buttons.contains { button in ["tap", "left", "right", "up", "down"].contains { name == button + "_" + $0 } }
 }
 
 private var peerReceiver: PeerReceiver?

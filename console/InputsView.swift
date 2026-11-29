@@ -11,6 +11,9 @@ struct InputsView: View {
     private var modeFile: URL { home.appendingPathComponent(".config/vn11-bridge/ok_mode") }
     @State private var mapping = ""
     @State private var remoteState = "等待服务上报"
+    @State private var hasAccessoryPeers = false
+    @State private var mouseRoute = ""
+    @State private var vn11Route = ""
     @State private var pointerHost = "等待上报"
     @State private var now = Date()
     private let home=FileManager.default.homeDirectoryForCurrentUser
@@ -18,6 +21,14 @@ struct InputsView: View {
     private var fresh:Bool { updated.map{ now.timeIntervalSince($0) < 30 } ?? false }
     private func reload() {
         now = Date()
+        let directory = config.deletingLastPathComponent()
+        let peers = (try? FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("accessory-peers").path)) ?? []
+        hasAccessoryPeers = peers.contains { $0.hasSuffix(".conf") }
+        func lastRoute(_ file: String) -> String {
+            (try? String(contentsOf: directory.appendingPathComponent(file), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "等待按键"
+        }
+        mouseRoute = lastRoute("last-mouse-route")
+        vn11Route = lastRoute("last-vn11-route")
         let status = home.appendingPathComponent("Library/Application Support/VN11Bridge/vn11_bridge.status")
         let lines = ((try? String(contentsOf:status,encoding:.utf8)) ?? "").components(separatedBy:.newlines)
         let device = lines.first { $0.hasPrefix("device=") }.map { String($0.dropFirst(7)) }
@@ -85,13 +96,17 @@ struct InputsView: View {
             AccessorySupport()
             Section("外设连接") {
                 LabeledContent("本机 VN11", value: remoteState)
+                if hasAccessoryPeers {
+                    LabeledContent("最近一次罗技按键", value: mouseRoute)
+                    LabeledContent("最近一次 VN11 按键", value: vn11Route)
+                }
                 if fresh {
                 LabeledContent("物理连接主机",value:value("n"))
                 LabeledContent("键盘",value:value("k"))
                 LabeledContent("鼠标",value:value("m"))
                 LabeledContent("VN11 桥",value:value("v"))
                 LabeledContent("鼠标桥",value:value("b"))
-                LabeledContent("跟随指针的输入目标（最近上报）",value:fresh ? pointerHost : "等待上报")
+                if !hasAccessoryPeers { LabeledContent("跟随指针的输入目标（最近上报）",value:fresh ? pointerHost : "等待上报") }
                 if fresh,let name=peer["n"],!name.isEmpty { LabeledContent("已配置的对端",value:name) }
                 if let updated { LabeledContent("最近上报",value:updated.formatted(date:.abbreviated,time:.standard)) }
             }

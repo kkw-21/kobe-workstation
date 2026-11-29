@@ -6,6 +6,7 @@ import Foundation
 import IOKit.hid
 
 setbuf(stderr, nil)
+AccessoryRouter.configureRole()
 signal(SIGHUP, SIG_IGN)
 atexit {
     fputs("VN11 bridge exiting\n", stderr)
@@ -560,7 +561,7 @@ func performLocal(_ action: RemoteAction) {
 }
 
 func dispatch(_ action: RemoteAction) {
-    if peerForward(button: action.rawValue) {
+    if AccessoryRouter.shared.forward(action.rawValue) {
         logAction("VN11", "\(action.rawValue) -> handled by the other Mac")
         return
     }
@@ -1027,6 +1028,8 @@ peerLinkStart { name, _ in
     }
     performLocal(action)
 }
+
+AccessoryRouter.shared.start()
 
 // The Mac without the remote runs this same binary as a receiver. It never
 // opens HID, so it needs no Input Monitoring and cannot take the remote away

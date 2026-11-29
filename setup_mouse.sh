@@ -23,7 +23,7 @@ echo "==> Building"
 /bin/mkdir -p .build/mouse .build/tool
 /bin/cp mouse/mouse_bridge.swift .build/mouse/main.swift
 /bin/cp shared/peer_tool.swift .build/tool/main.swift
-/usr/bin/swiftc .build/mouse/main.swift mouse/hidpp.swift shared/peer_link.swift shared/actions.swift -o .build/MouseBridge
+/usr/bin/swiftc .build/mouse/main.swift mouse/hidpp.swift shared/peer_link.swift shared/actions.swift shared/accessory_router.swift -o .build/MouseBridge
 /usr/bin/swiftc .build/tool/main.swift shared/peer_link.swift -o .build/WorkstationPeer
 # A stable identifier keeps the Accessibility grant attached across rebuilds.
 ./shared/sign.sh com.kobe.workstation.mouse .build/MouseBridge
