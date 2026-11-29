@@ -12,6 +12,7 @@ final class ConsoleModel: ObservableObject {
     @Published var text = ""
     @Published var error: String?
     @Published var submitting = false
+    @Published var taskPageActive = false
     @Published var reading = false
     @Published var retryStart = false
 
@@ -30,6 +31,10 @@ final class ConsoleModel: ObservableObject {
         selected = nil; state = nil; text = ""; error = nil
         submitting = false; reading = false; retryStart = false
         return epoch
+    }
+    func leaveDevice() {
+        _ = reset()
+        taskPageActive=false
     }
     func show(_ target: Device) {
         let marker = reset()

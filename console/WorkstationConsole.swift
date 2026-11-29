@@ -8,24 +8,37 @@ struct WorkstationConsole: App {
     @StateObject private var model = ConsoleModel(service:Services(helper:Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/WorkstationTasks")))
     var body: some Scene {
         Window("Workstation Console",id:"main") { ConsoleWindow(model:model) }
-            .defaultSize(width:930,height:590)
+            .defaultSize(width:1020,height:690)
             .commands {
                 CommandMenu("Device") {
-                    Button("Run selected task") { model.submit() }.keyboardShortcut(.return,modifiers:.command).disabled(!model.canRun || model.submitting)
-                    Button("Refresh task history") { model.show(model.device) }.keyboardShortcut("r")
+                    Button("Run selected task") { model.submit() }.keyboardShortcut(.return,modifiers:.command).disabled(!model.taskPageActive || !model.canRun || model.submitting)
+                    Button("Refresh task history") { model.show(model.device) }.keyboardShortcut("r").disabled(!model.taskPageActive)
                 }
             }
     }
 }
 
+private enum Destination: Hashable {
+    case board(BoardSection)
+    case device(Device)
+}
 struct ConsoleWindow: View {
     @ObservedObject var model: ConsoleModel
     @State private var preview = false
+    @State private var destination: Destination = Device.current == .max ? .board(.overview) : .device(Device.current)
+    @State private var desktop = false
     private var devices: [Device] { Device.allCases.filter { $0 != .other || Device.current == .other } }
     var body: some View {
         NavigationSplitView {
-            List(selection: Binding<Device?>(get:{model.device},set:{if let device=$0 {model.show(device)}})) {
-                Section("Devices") {
+            List(selection: Binding<Destination?>(get:{destination},set:{if let next=$0 {destination=next}})) {
+                if Device.current == .max {
+                    Section("工作台") {
+                        ForEach(BoardSection.allCases) { section in
+                            Label(section.title,systemImage:section.icon).tag(Destination.board(section))
+                        }
+                    }
+                }
+                Section("设备") {
                     ForEach(devices) { device in
                         HStack(spacing:10) {
                             Image(systemName:device.symbol).frame(width:23)
@@ -33,7 +46,7 @@ struct ConsoleWindow: View {
                                 Text(device.rawValue).fontWeight(.medium)
                                 Text(device == Device.current ? "This Mac" : device.role).font(.caption).foregroundStyle(.secondary)
                             }
-                        }.padding(.vertical,4).tag(device)
+                        }.padding(.vertical,4).tag(Destination.device(device))
                     }
                 }
             }
@@ -43,13 +56,52 @@ struct ConsoleWindow: View {
                     .foregroundStyle(.secondary).padding(15)
             }
         } detail: {
+            switch destination {
+            case .board(let section):
+                VStack(alignment:.leading,spacing:0) {
+                    Text(section.title).font(.title.bold()).padding(.horizontal,18).padding(.vertical,12)
+                    if section == .overview {
+                        OverviewStrip { destination = .device($0) }
+                    }
+                    Divider()
+                    if section == .inputs { InputsView() }
+                    else { BoardPanel(panel:section.rawValue).id(section) }
+                }
+            case .device:
+                devicePage
+            }
+        }
+        .frame(minWidth:760,minHeight:450)
+        .sheet(isPresented:$preview) { LocalPreview() }
+        .onChange(of:destination,initial:true) { _,value in
+            if case .device(let target)=value {
+                model.show(target)
+                desktop = Device.current == .max && !model.canRun
+                model.taskPageActive = !desktop
+            } else {
+                model.leaveDevice()
+            }
+        }
+        .onChange(of:desktop) { _,value in
+            if case .device = destination { model.taskPageActive = !value }
+        }
+    }
+    private var devicePage: some View {
             VStack(alignment:.leading,spacing:0) {
                 VStack(alignment:.leading,spacing:6) {
                     Text(model.device.rawValue).font(.system(size:30,weight:.semibold))
                     Text(model.device == Device.current ? model.device.role+" · This Mac" : model.device.role)
                         .font(.callout).foregroundStyle(.secondary)
                 }.padding(.horizontal,23).padding(.top,19).padding(.bottom,17)
-                if model.canRun {
+                if Device.current == .max {
+                    Picker("设备视图",selection:$desktop) {
+                        if model.canRun { Text("任务与日志").tag(false) }
+                        Text("桌面").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:240).padding(.horizontal,23).padding(.bottom,10)
+                }
+                if desktop && Device.current == .max {
+                    BoardPanel(panel:"desktop",device:model.device).id(model.device)
+                } else if model.canRun {
                     HStack(spacing:12) {
                         Picker("Task",selection:$model.action) { ForEach(Job.allCases) { item in Text(item.title).tag(item) } }
                             .frame(maxWidth:240)
@@ -138,7 +190,6 @@ struct ConsoleWindow: View {
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
             }.navigationTitle("Workstation Console")
-        }
         .toolbar {
             if model.device == Device.current {
                 Button { preview=true } label:{Label("Preview window",systemImage:"macwindow")}.help("Capture a local window")
@@ -151,12 +202,6 @@ struct ConsoleWindow: View {
                     Button { NSWorkspace.shared.open(url) } label:{Label("Screen Sharing",systemImage:"rectangle.on.rectangle")}.help("Open macOS Screen Sharing")
                 }
             }
-            if Device.current == .max {
-                Button { NSWorkspace.shared.open(URL(string:"http://127.0.0.1:4317/#remote-tasks")!) } label:{Label("Dashboard",systemImage:"safari")}.help("Open the local TRMNL Dashboard")
-            }
         }
-        .frame(minWidth:760,minHeight:450)
-        .sheet(isPresented:$preview) { LocalPreview() }
-        .onAppear { model.show(model.device) }
     }
 }
