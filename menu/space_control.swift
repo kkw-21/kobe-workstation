@@ -196,7 +196,8 @@ enum BoardSpaceInbox {
                   request.side == "local", request.machine == deskMachineName(),
                   abs(request.created.timeIntervalSinceNow) < 4 else { return }
             try? FileManager.default.removeItem(at:path)
-            let answer = switchFromBoard(request.side, request.machine, request.display, request.space)
+            let answer = LiveDesktopPlacement.handle(request.display, request.space)
+                ?? switchFromBoard(request.side, request.machine, request.display, request.space)
             if let bytes = try? JSONSerialization.data(withJSONObject:answer) {
                 try? bytes.write(to:path.appendingPathExtension("reply"),options:.atomic)
             }

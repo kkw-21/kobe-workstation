@@ -24,6 +24,7 @@ private enum Destination: Hashable {
 }
 struct ConsoleWindow: View {
     @ObservedObject var model: ConsoleModel
+    @StateObject private var liveDesktop = LiveDesktop()
     @State private var preview = false
     @State private var destination: Destination = Device.current == .max ? .board(.overview) : .device(Device.current)
     @State private var desktop = false
@@ -76,9 +77,11 @@ struct ConsoleWindow: View {
         .onChange(of:destination,initial:true) { _,value in
             if case .device(let target)=value {
                 model.show(target)
+                liveDesktop.select(target)
                 desktop = Device.current == .max && !model.canRun
                 model.taskPageActive = !desktop
             } else {
+                liveDesktop.leave()
                 model.leaveDevice()
             }
         }
@@ -93,6 +96,7 @@ struct ConsoleWindow: View {
                     Text(model.device == Device.current ? model.device.role+" · This Mac" : model.device.role)
                         .font(.callout).foregroundStyle(.secondary)
                 }.padding(.horizontal,23).padding(.top,19).padding(.bottom,17)
+                if LiveDesktop.supports(model.device) { LiveDesktopBar(live:liveDesktop) }
                 if Device.current == .max {
                     Picker("设备视图",selection:$desktop) {
                         if model.canRun { Text("任务与日志").tag(false) }
@@ -198,7 +202,7 @@ struct ConsoleWindow: View {
                 if model.canRun, let script=Bundle.main.url(forResource:"Connect Workstation",withExtension:"command") {
                     Button { NSWorkspace.shared.open(script) } label:{Label("SSH login",systemImage:"key")}.help("Open the macOS SSH login in Terminal")
                 }
-                if let host=model.device.hostname, let url=URL(string:"vnc://"+host) {
+                if !LiveDesktop.supports(model.device), let host=model.device.hostname, let url=URL(string:"vnc://"+host) {
                     Button { NSWorkspace.shared.open(url) } label:{Label("Screen Sharing",systemImage:"rectangle.on.rectangle")}.help("Open macOS Screen Sharing")
                 }
             }
