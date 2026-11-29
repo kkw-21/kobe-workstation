@@ -529,7 +529,18 @@ enum RemoteAction: String {
     case functionDouble = "function_double"
 }
 
+func configuredAction(_ action: RemoteAction) -> String? {
+    let file = ProcessInfo.processInfo.environment["WORKSTATION_VN11_BUTTON_CONF"].map { URL(fileURLWithPath: $0) }
+    guard let value = AccessoryProfile.vn11.value(for: action.rawValue, at: file),
+          AccessoryProfile.validAction(value) else { return nil }
+    return value
+}
+
 func performLocal(_ action: RemoteAction) {
+    if let override = configuredAction(action) {
+        runAction(override,label:"VN11 "+action.rawValue)
+        return
+    }
     switch action {
     case .ok: fireOkButton()
     case .centerTap: tapControlQ()
@@ -1002,6 +1013,12 @@ let removalCallback: IOHIDDeviceCallback = { _, _, _, device in
 }
 
 // MARK: - Peer link (one remote, two Macs)
+
+if CommandLine.arguments.dropFirst().first == "--check-binding" {
+    guard CommandLine.arguments.count == 3, let key = RemoteAction(rawValue: CommandLine.arguments[2]) else { exit(64) }
+    print(configuredAction(key) ?? "default:" + key.rawValue)
+    exit(0)
+}
 
 peerLinkStart { name, _ in
     guard let action = RemoteAction(rawValue: name) else {

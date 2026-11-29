@@ -26,18 +26,16 @@ struct ConsoleWindow: View {
     @ObservedObject var model: ConsoleModel
     @StateObject private var liveDesktop = LiveDesktop()
     @State private var preview = false
-    @State private var destination: Destination = Device.current == .max ? .board(.overview) : .device(Device.current)
+    @State private var destination: Destination = CommandLine.arguments.contains("--input-settings") ? .board(.inputs) : (Device.current == .max ? .board(.overview) : .device(Device.current))
     @State private var desktop = false
     private var devices: [Device] { Device.allCases.filter { $0 != .other || Device.current == .other } }
     var body: some View {
         NavigationSplitView {
             List(selection: Binding<Destination?>(get:{destination},set:{if let next=$0 {destination=next}})) {
-                if Device.current == .max {
-                    Section("工作台") {
-                        ForEach(BoardSection.allCases) { section in
+                Section("工作台") {
+                        ForEach(BoardSection.allCases.filter { Device.current == .max || $0 == .inputs }) { section in
                             Label(section.title,systemImage:section.icon).tag(Destination.board(section))
                         }
-                    }
                 }
                 Section("设备") {
                     ForEach(devices) { device in

@@ -8,8 +8,17 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/Workstation Console.app"
 mkdir -p "$app/Contents/"{MacOS,Resources,Helpers}
 export MACOSX_DEPLOYMENT_TARGET=14.0
-swiftc -target arm64-apple-macos14.0 -O -parse-as-library "$repo"/console/*.swift "$repo/shared/live_viewer_policy.swift" -o "$app/Contents/MacOS/WorkstationConsole"
+swiftc -target arm64-apple-macos14.0 -O -parse-as-library "$repo"/console/*.swift "$repo/shared/live_viewer_policy.swift" "$repo/shared/accessory_profile.swift" "$repo/shared/actions.swift" -o "$app/Contents/MacOS/WorkstationConsole"
 swiftc -target arm64-apple-macos14.0 -O "$repo/tasks/main.swift" -o "$app/Contents/Helpers/WorkstationTasks"
+for bridge in mouse vn11; do mkdir -p "$stage/$bridge"; done
+cp "$repo/mouse/mouse_bridge.swift" "$stage/mouse/main.swift"
+cp "$repo/vn11/vn11_bridge.swift" "$stage/vn11/main.swift"
+swiftc -target arm64-apple-macos14.0 -O "$stage/mouse/main.swift" "$repo/mouse/hidpp.swift" "$repo/shared/peer_link.swift" "$repo/shared/actions.swift" -o "$app/Contents/Helpers/MouseBridge"
+swiftc -target arm64-apple-macos14.0 -O "$stage/vn11/main.swift" "$repo/shared/peer_link.swift" "$repo/shared/actions.swift" "$repo/shared/accessory_profile.swift" -o "$app/Contents/Helpers/VN11BridgeRuntime"
+accessories="$app/Contents/Resources/Accessories"
+mkdir -p "$accessories/vn11"
+cp "$repo/config/mouse.default.conf" "$repo/console/install-accessories.command" "$accessories/"
+cp "$repo"/vn11/{open_*.sh,focus_*.sh,focus_*.swift,toggle_claude_dictation.sh} "$accessories/vn11/"
 cp "$repo/console/Info.plist" "$app/Contents/Info.plist"
 cp "$repo/tasks/Connect Workstation.command" "$app/Contents/Resources/"
 swift "$repo/console/artwork/icon.swift" "$stage/Workstation.iconset"
@@ -17,6 +26,8 @@ iconutil --convert icns --output "$app/Contents/Resources/Workstation.icns" "$st
 identity="$("$repo/shared/sign.sh" --identity)"
 identity="${identity:--}"
 codesign --force --options runtime --sign "$identity" --identifier com.kobe.workstation.tasks "$app/Contents/Helpers/WorkstationTasks"
+codesign --force --options runtime --sign "$identity" --identifier com.kobe.workstation.mouse "$app/Contents/Helpers/MouseBridge"
+codesign --force --options runtime --sign "$identity" --identifier com.kobe.vn11-bridge-runtime "$app/Contents/Helpers/VN11BridgeRuntime"
 codesign --force --options runtime --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 out="$build/Workstation Console.app"

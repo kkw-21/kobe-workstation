@@ -168,8 +168,15 @@ func reloadConfigIfChanged() {
     actionLog("mouse: loaded \(buttons.count) button(s) from \(mouseConfigPath)")
 }
 
+func mappedAction(_ name: String, in mappings: [MouseButton]) -> String? {
+    if let exact = mappings.first(where: { $0.name == name }) { return exact.action }
+    guard name.hasSuffix("_tap") else { return nil }
+    let base = String(name.dropLast(4))
+    return mappings.first(where: { $0.name == base })?.action
+}
+
 func action(named name: String) -> String? {
-    stateQueue.sync { buttons.first { $0.name == name }?.action }
+    stateQueue.sync { mappedAction(name, in: buttons) }
 }
 
 /// With placeholders, the same press can arrive twice (once locally, once
@@ -255,6 +262,11 @@ func startEventTap() -> Bool {
 
 // MARK: - Start
 
+if CommandLine.arguments.dropFirst().first == "--check-binding" {
+    guard CommandLine.arguments.count == 3 else { exit(64) }
+    print(mappedAction(CommandLine.arguments[2], in: loadMouseConfig().buttons) ?? "unassigned")
+    exit(0)
+}
 stateQueue.sync { reloadConfigIfChanged() }
 let reloadTimer = DispatchSource.makeTimerSource(queue: stateQueue)
 reloadTimer.schedule(deadline: .now() + 2, repeating: 2)
