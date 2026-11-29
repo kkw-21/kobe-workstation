@@ -122,7 +122,7 @@ struct LiveSlot: Identifiable {
                 guard ticket==token else {return}
                 if prep.status=="closing" {throw ConsoleError("请在系统屏幕共享中确认结束上一台的观看会话，再次打开实时桌面。")}
                 if prep.status=="open" {
-                    guard let host=d.hostname,let url=URL(string:"vnc://"+(d == .starbase ? "dev-m5@" : "save-m5@")+host+"?quality=high&numVirtualDisplays=1"),NSWorkspace.shared.open(url) else {
+                    guard let host=d.hostname,let policy=LiveViewerPolicy(mini:d.rawValue),let url=URL(string:"vnc://"+(d == .starbase ? "dev-m5@" : "save-m5@")+host+"?"+policy.connectionQuery),NSWorkspace.shared.open(url) else {
                         throw ConsoleError("无法打开系统屏幕共享。")
                     }
                 } else if prep.status != "existing" {throw ConsoleError("请更新本机 Workstation 窗口桥。")}
@@ -135,7 +135,7 @@ struct LiveSlot: Identifiable {
                     guard ticket==token else {return}
                     if r.status=="placed" {
                         guard r.host==d.rawValue,r.display==slot.display,r.space==slot.space else { throw ConsoleError("收到的窗口位置与所选主机或桌面不符。") }
-                        let mode = r.mode=="high-performance" ? "高性能连接" : r.mode=="standard" ? "标准连接" : "连接模式未确认"
+                        let mode = r.mode=="high-performance" ? "高性能连接" : r.mode=="standard" ? "标准连接 · 共享实体桌面" : "连接模式未确认"
                         message=d.rawValue+" · "+slot.title+" · "+mode; return
                     }
                     guard r.status=="placing" || r.status=="waiting" else {throw ConsoleError("窗口桥未确认实时会话。")}

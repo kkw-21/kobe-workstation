@@ -8,7 +8,7 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/Workstation Console.app"
 mkdir -p "$app/Contents/"{MacOS,Resources,Helpers}
 export MACOSX_DEPLOYMENT_TARGET=14.0
-swiftc -target arm64-apple-macos14.0 -O -parse-as-library "$repo"/console/*.swift -o "$app/Contents/MacOS/WorkstationConsole"
+swiftc -target arm64-apple-macos14.0 -O -parse-as-library "$repo"/console/*.swift "$repo/shared/live_viewer_policy.swift" -o "$app/Contents/MacOS/WorkstationConsole"
 swiftc -target arm64-apple-macos14.0 -O "$repo/tasks/main.swift" -o "$app/Contents/Helpers/WorkstationTasks"
 cp "$repo/console/Info.plist" "$app/Contents/Info.plist"
 cp "$repo/tasks/Connect Workstation.command" "$app/Contents/Resources/"

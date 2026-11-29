@@ -8,8 +8,7 @@ import ApplicationServices
 @_silgen_name("CGSCopySpacesForWindows") private func liveWindowSpaces(_ c:Int32,_ mask:Int32,_ windows:CFArray) -> CFArray
 
 enum LiveDesktopPlacement {
-    private static var managedHost: String?
-    private static var closingAt: Date?
+    private static var closingAt: [String:Date] = [:]
     private static func attr(_ e:AXUIElement,_ name:String) -> CFTypeRef? {
         var v:CFTypeRef?
         return AXUIElementCopyAttributeValue(e,name as CFString,&v) == .success ? v : nil
@@ -61,7 +60,7 @@ enum LiveDesktopPlacement {
     static func handle(_ display:String,_ command:String)->[String:Any]? {
         let parts=command.split(separator:"/").map(String.init)
         guard let verb=parts.first,["live-prepare","live-place"].contains(verb) else {return nil}
-        guard parts.count==3,["Starbase","Marina"].contains(parts[1]),
+        guard parts.count==3,let desired=LiveViewerPolicy(mini:parts[1]),
               let (screen,managed)=target(display,parts[2]) else {return ["error":"binding-missing"]}
         guard AXIsProcessTrusted() else {return ["error":"accessibility"]}
         let host=parts[1]
@@ -72,21 +71,20 @@ enum LiveDesktopPlacement {
             let switched=select(display,parts[2])
             guard switched=="ok" else {return ["error":switched]}
             if let ax {
-                let previous = managedHost.flatMap { $0 == host ? nil : window($0,ax) }
                 let existing = window(host,ax)
-                let standard = existing.flatMap { mode($0) == "standard" ? $0 : nil }
-                if let old = previous ?? standard {
-                    if closingAt.map({ Date().timeIntervalSince($0) > 8 }) ?? true {
+                if let old=existing {
+                    let actual=mode(old)
+                    if actual==desired.rawValue || actual=="unknown" { return ["status":"existing"] }
+                    if closingAt[host].map({ Date().timeIntervalSince($0) > 8 }) ?? true {
                         guard let close=attr(old,"AXCloseButton"),
                               AXUIElementPerformAction(close as! AXUIElement,kAXPressAction as CFString) == .success
                         else {return ["error":"close-viewer"]}
-                        closingAt=Date()
+                        closingAt[host]=Date()
                     }
                     return ["status":"closing"]
                 }
-                if existing != nil {return ["status":"existing"]}
             }
-            managedHost=nil; closingAt=nil
+            closingAt[host]=nil
             return ["status":"open"]
         }
         guard let app,let ax,let view=window(host,ax) else {return ["status":"waiting"]}
@@ -115,7 +113,7 @@ enum LiveDesktopPlacement {
               let dict=info[kCGWindowBounds as String] as? NSDictionary,let rect=CGRect(dictionaryRepresentation:dict),
               bounds.contains(CGPoint(x:rect.midX,y:rect.midY)),belongs() else {return ["status":"placing"]}
         guard let focused=attr(ax,kAXFocusedWindowAttribute as String),CFEqual(focused,view) else {return ["status":"placing"]}
-        managedHost=host; closingAt=nil
+        closingAt[host]=nil
         return ["status":"placed","host":host,"window":number,"display":display,"space":parts[2],"mode":mode(view)]
     }
 }
