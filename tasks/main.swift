@@ -122,6 +122,15 @@ func work(_ dir: URL, _ state: inout State) throws {
 func main() throws {
     umask(0o077)
     let args = Array(CommandLine.arguments.dropFirst())
+    if args == ["list"] {
+        guard fm.fileExists(atPath: base.path) else { output(try encoder.encode([State]())); return }
+        let entries = try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        let states = entries.filter { UUID(uuidString: $0.lastPathComponent) != nil }
+            .compactMap { try? read($0) }
+            .sorted { $0.started > $1.started }
+        output(try encoder.encode(Array(states.prefix(50))))
+        return
+    }
     guard args.count >= 2, let uuid = UUID(uuidString: args[1]) else { throw Failure("无效任务 ID") }
     let id = uuid.uuidString.lowercased()
     let dir = base.appendingPathComponent(id)

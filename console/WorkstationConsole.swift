@@ -1,0 +1,162 @@
+import AppKit
+import SwiftUI
+
+private let accent = Color(red:0.03,green:0.48,blue:0.45)
+
+@main
+struct WorkstationConsole: App {
+    @StateObject private var model = ConsoleModel(service:Services(helper:Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/WorkstationTasks")))
+    var body: some Scene {
+        Window("Workstation Console",id:"main") { ConsoleWindow(model:model) }
+            .defaultSize(width:930,height:590)
+            .commands {
+                CommandMenu("Device") {
+                    Button("Run selected task") { model.submit() }.keyboardShortcut(.return,modifiers:.command).disabled(!model.canRun || model.submitting)
+                    Button("Refresh task history") { model.show(model.device) }.keyboardShortcut("r")
+                }
+            }
+    }
+}
+
+struct ConsoleWindow: View {
+    @ObservedObject var model: ConsoleModel
+    @State private var preview = false
+    private var devices: [Device] { Device.allCases.filter { $0 != .other || Device.current == .other } }
+    var body: some View {
+        NavigationSplitView {
+            List(selection: Binding<Device?>(get:{model.device},set:{if let device=$0 {model.show(device)}})) {
+                Section("Devices") {
+                    ForEach(devices) { device in
+                        HStack(spacing:10) {
+                            Image(systemName:device.symbol).frame(width:23)
+                            VStack(alignment:.leading,spacing:2) {
+                                Text(device.rawValue).fontWeight(.medium)
+                                Text(device == Device.current ? "This Mac" : device.role).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.padding(.vertical,4).tag(device)
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min:160,ideal:186,max:220)
+            .safeAreaInset(edge:.bottom) {
+                HStack { Image(systemName:"network"); Text("Workstation").font(.callout.weight(.medium)); Spacer() }
+                    .foregroundStyle(.secondary).padding(15)
+            }
+        } detail: {
+            VStack(alignment:.leading,spacing:0) {
+                VStack(alignment:.leading,spacing:6) {
+                    Text(model.device.rawValue).font(.system(size:30,weight:.semibold))
+                    Text(model.device == Device.current ? model.device.role+" · This Mac" : model.device.role)
+                        .font(.callout).foregroundStyle(.secondary)
+                }.padding(.horizontal,23).padding(.top,19).padding(.bottom,17)
+                if model.canRun {
+                    HStack(spacing:12) {
+                        Picker("Task",selection:$model.action) { ForEach(Job.allCases) { item in Text(item.title).tag(item) } }
+                            .frame(maxWidth:240)
+                        Button { model.submit() } label: { Label("Run",systemImage:"play.fill") }
+                            .buttonStyle(.borderedProminent).tint(accent).disabled(model.submitting)
+                            .accessibilityIdentifier("run-task")
+                        if model.state?.active == true {
+                            Button("Cancel task") { model.cancel() }
+                        }
+                        Spacer()
+                    }.padding(.horizontal,23).padding(.bottom,18)
+                    Divider()
+                    HStack(spacing:0) {
+                        VStack(alignment:.leading,spacing:7) {
+                            HStack {
+                                Text("Recent runs").font(.headline)
+                                Spacer()
+                                Button { model.show(model.device) } label: { Image(systemName:"arrow.clockwise") }
+                                    .buttonStyle(.borderless).help("Refresh history").accessibilityLabel("Refresh history")
+                            }.padding(.horizontal,13).padding(.top,13)
+                            if model.records.isEmpty { Text("No runs yet").font(.caption).foregroundStyle(.secondary).padding(.horizontal,13) }
+                            ScrollView {
+                                VStack(spacing:2) {
+                                    ForEach(model.records) { run in
+                                        Button { model.inspect(run) } label: {
+                                            VStack(alignment:.leading,spacing:3) {
+                                                Text(Job(rawValue:run.action)?.title ?? run.action).fontWeight(.medium)
+                                                Text(run.date.formatted(date:.abbreviated,time:.standard)).font(.caption2).foregroundStyle(.secondary)
+                                            }
+                                            .frame(maxWidth:.infinity,alignment:.leading).padding(8)
+                                            .background(model.selected?.id == run.id ? accent.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:6))
+                                        }.buttonStyle(.plain)
+                                    }
+                                }.padding(.horizontal,6)
+                            }
+                        }.frame(width:158)
+                        Divider()
+                        VStack(alignment:.leading,spacing:10) {
+                            HStack {
+                                Text("Output").font(.headline)
+                                Spacer()
+                                if model.submitting { ProgressView().controlSize(.small) }
+                                Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(model.text,forType:.string) } label: {
+                                    Image(systemName:"doc.on.doc")
+                                }.buttonStyle(.borderless).disabled(model.text.isEmpty).help("Copy output").accessibilityLabel("Copy output")
+                            }
+                            if let result=model.state {
+                                HStack {
+                                    Circle().fill(result.active ? .orange : result.status == "succeeded" ? accent : .secondary).frame(width:7,height:7)
+                                    Text(result.status.capitalized).fontWeight(.medium)
+                                    if let code=result.exitCode { Text("Exit \(code)").foregroundStyle(.secondary) }
+                                    Spacer()
+                                }.font(.caption)
+                                Text(result.host).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                if let detail=result.detail { Text(detail).font(.caption).textSelection(.enabled) }
+                            }
+                            if let error=model.error {
+                                Text(error).font(.callout).foregroundStyle(.primary).textSelection(.enabled)
+                                if let record=model.selected {
+                                    Button(model.retryStart ? "Retry same task" : "Reconnect") {
+                                        if model.retryStart { model.submit(retry:true) } else { model.inspect(record) }
+                                    }
+                                }
+                            }
+                            if model.submitting { Text("Contacting \(model.device.rawValue)…").font(.callout).foregroundStyle(.secondary) }
+                            if model.text.isEmpty && model.selected == nil && model.error == nil {
+                                Spacer()
+                                VStack(spacing:9) {
+                                    Image(systemName:"terminal").font(.system(size:26)).foregroundStyle(.secondary)
+                                    Text("Run a task to see its output.").font(.callout).foregroundStyle(.secondary)
+                                }.frame(maxWidth:.infinity)
+                            } else if !model.text.isEmpty {
+                                ScrollView(.vertical) {
+                                    Text(verbatim:model.text).font(.system(size:12,design:.monospaced)).textSelection(.enabled)
+                                        .frame(maxWidth:.infinity,alignment:.topLeading).padding(10)
+                                }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+                                    .defaultScrollAnchor(.topLeading)
+                                    .background(Color(nsColor:.textBackgroundColor),in:RoundedRectangle(cornerRadius:7))
+                            }
+                            Spacer(minLength:0)
+                        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).padding(14)
+                    }
+                } else {
+                    Divider()
+                    ContentUnavailableView("Screen Sharing",systemImage:"rectangle.on.rectangle",description:Text("Open this Mac’s desktop to work in its graphical session."))
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                }
+            }.navigationTitle("Workstation Console")
+        }
+        .toolbar {
+            if model.device == Device.current {
+                Button { preview=true } label:{Label("Preview window",systemImage:"macwindow")}.help("Capture a local window")
+                Button { model.chooseWrap() } label:{Label("Wrap folder",systemImage:"folder")}.help("Set the local Wrap project directory")
+            } else {
+                if model.canRun, let script=Bundle.main.url(forResource:"Connect Workstation",withExtension:"command") {
+                    Button { NSWorkspace.shared.open(script) } label:{Label("SSH login",systemImage:"key")}.help("Open the macOS SSH login in Terminal")
+                }
+                if let host=model.device.hostname, let url=URL(string:"vnc://"+host) {
+                    Button { NSWorkspace.shared.open(url) } label:{Label("Screen Sharing",systemImage:"rectangle.on.rectangle")}.help("Open macOS Screen Sharing")
+                }
+            }
+            if Device.current == .max {
+                Button { NSWorkspace.shared.open(URL(string:"http://127.0.0.1:4317/#remote-tasks")!) } label:{Label("Dashboard",systemImage:"safari")}.help("Open the local TRMNL Dashboard")
+            }
+        }
+        .frame(minWidth:760,minHeight:450)
+        .sheet(isPresented:$preview) { LocalPreview() }
+        .onAppear { model.show(model.device) }
+    }
+}

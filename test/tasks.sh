@@ -24,6 +24,7 @@ run=new()
 with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
  results=list(pool.map(lambda _:invoke('start',run,'machine'),range(6)))
 assert len({r['started'] for r in results})==1
+assert [item['id'] for item in invoke('list')]==[run]
 view=wait_for(run,lambda v:v['run']['status']=='succeeded')
 log=base64.b64decode(view['chunk']);assert log.count(b'$ /usr/bin/sw_vers')==1
 assert base64.b64decode(invoke('read',run,'12')['chunk'])==log[12:]
