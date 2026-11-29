@@ -31,10 +31,17 @@ struct LiveSlot: Identifiable {
     @Published var automatic:Bool {
         didSet { UserDefaults.standard.set(automatic,forKey:"live.autoOpen") }
     }
+    @Published var controlStarbaseInViewer:Bool {
+        didSet {UserDefaults.standard.set(controlStarbaseInViewer,forKey:"live.starbase.viewerControl")}
+    }
+    var showsInputChoice:Bool {host == .starbase}
     private var ticket=UUID()
     private var task:Task<Void,Never>?
     private var host:Device?
-    init() { automatic=UserDefaults.standard.object(forKey:"live.autoOpen") as? Bool ?? true }
+    init() {
+        automatic=UserDefaults.standard.object(forKey:"live.autoOpen") as? Bool ?? true
+        controlStarbaseInViewer=UserDefaults.standard.bool(forKey:"live.starbase.viewerControl")
+    }
     static func supports(_ device:Device)->Bool { Device.current == .max && [.starbase,.marina].contains(device) }
     private func key(_ d:Device)->String { "live.slot."+d.rawValue }
     private func stored(_ d:Device)->String? { UserDefaults.standard.string(forKey:key(d)) }
@@ -89,7 +96,7 @@ struct LiveSlot: Identifiable {
         }
         return list
     }
-    private struct Reply:Decodable { let status:String?;let error:String?;let mode:String?;let host:String?;let display:String?;let space:String? }
+    private struct Reply:Decodable { let status:String?;let error:String?;let mode:String?;let host:String?;let display:String?;let space:String?;let input:String? }
     private func bridge(_ verb:String,_ d:Device,_ slot:LiveSlot) async throws -> Reply {
         let result=try await Task.detached(priority:.userInitiated) {
             let p=Process(),out=Pipe()
@@ -102,6 +109,9 @@ struct LiveSlot: Identifiable {
             guard p.terminationStatus==0 else {throw ConsoleError("窗口桥未能完成请求。")}
             return try JSONDecoder().decode(Reply.self,from:data)
         }.value
+        if let e=result.error, ["viewer-input-unavailable","viewer-input-unconfirmed"].contains(e) {
+            throw ConsoleError("系统未确认键鼠模式。请显示屏幕共享工具栏，检查「控制屏幕」后重试。")
+        }
         if let e=result.error { throw ConsoleError("桌面定位未完成（"+e+"）。请检查显示器、绑定和 Workstation 菜单桥。") }
         return result
     }
@@ -131,12 +141,17 @@ struct LiveSlot: Identifiable {
                 while ContinuousClock.now < end {
                     try Task.checkCancellation()
                     guard ticket==token else {return}
-                    let r=try await bridge("live-place",d,slot)
+                    let control=d == .starbase && controlStarbaseInViewer
+                    let r=try await bridge(control ? "live-place-control" : "live-place",d,slot)
                     guard ticket==token else {return}
                     if r.status=="placed" {
                         guard r.host==d.rawValue,r.display==slot.display,r.space==slot.space else { throw ConsoleError("收到的窗口位置与所选主机或桌面不符。") }
                         let mode = r.mode=="high-performance" ? "高性能连接" : r.mode=="standard" ? "标准连接 · 共享实体桌面" : "连接模式未确认"
-                        message=d.rawValue+" · "+slot.title+" · "+mode; return
+                        if d == .starbase, r.input != (control ? "control" : "observe") {
+                            throw ConsoleError("窗口桥尚未确认 Starbase 的键鼠模式，请更新窗口桥。")
+                        }
+                        let input=d == .starbase ? (control ? " · 共享窗口控制" : " · 仅观看，通用控制接管键鼠") : ""
+                        message=d.rawValue+" · "+slot.title+" · "+mode+input; return
                     }
                     guard r.status=="placing" || r.status=="waiting" else {throw ConsoleError("窗口桥未确认实时会话。")}
                     try await Task.sleep(for:.milliseconds(500))
@@ -157,6 +172,12 @@ struct LiveDesktopBar:View {
                     ForEach(live.slots) {slot in Text(slot.title).tag(slot.id)}
                 }.disabled(live.busy).frame(maxWidth:350)
                 Button("打开实时桌面") {live.open()}.disabled(live.busy || live.choice.isEmpty)
+            }
+            if live.showsInputChoice {
+                Picker("打开时的键鼠入口",selection:$live.controlStarbaseInViewer) {
+                    Text("实体 Dell · 通用控制").tag(false)
+                    Text("M3 共享窗口").tag(true)
+                }.disabled(live.busy).frame(maxWidth:380,alignment:.leading)
             }
             Toggle("选择 mini 时自动打开实时桌面",isOn:$live.automatic).toggleStyle(.checkbox)
             if !live.message.isEmpty {Text(live.message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)}

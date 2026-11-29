@@ -41,6 +41,32 @@ enum LiveDesktopPlacement {
         }
         return search(window,0) ?? "unknown"
     }
+    // Only inspect the local viewer chrome. The shared screen's contents belong to the remote user.
+    private static func applyInputMode(_ view:AXUIElement,control:Bool)->String? {
+        func state(_ el:AXUIElement)->Bool? {
+            if let n=attr(el,"AXValue") as? NSNumber { return n.boolValue }
+            if let s=attr(el,"AXValue") as? String,["0","1"].contains(s) {return s=="1"}
+            return nil
+        }
+        func controlButton(_ el:AXUIElement,_ depth:Int)->AXUIElement? {
+            guard depth<7,attr(el,"AXRole") as? String != "AXSharedScreen" else {return nil}
+            let labels=[attr(el,"AXHelp") as? String,attr(el,"AXDescription") as? String,attr(el,"AXTitle") as? String]
+            if labels.compactMap({$0}).contains(where:{["Control Screen","控制屏幕","控制螢幕"].contains($0)}) {return el}
+            for child in children(el) { if let button=controlButton(child,depth+1) {return button} }
+            return nil
+        }
+        let shared=children(view).first { attr($0,"AXRole") as? String == "AXSharedScreen" }
+        let button=controlButton(view,0)
+        func current()->Bool? { button.flatMap(state) ?? shared.flatMap(state) }
+        if current()==control {return nil}
+        guard current() != nil,let button,(attr(button,"AXEnabled") as? Bool) != false,
+              AXUIElementPerformAction(button,kAXPressAction as CFString) == .success else {return "viewer-input-unavailable"}
+        for _ in 0..<10 {
+            if current()==control {return nil}
+            Thread.sleep(forTimeInterval:0.06)
+        }
+        return "viewer-input-unconfirmed"
+    }
     private static func target(_ display:String,_ uuid:String)->(NSScreen,UInt64)? {
         guard let screen=NSScreen.screens.first(where:{
             guard let num=$0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
@@ -59,7 +85,7 @@ enum LiveDesktopPlacement {
     }
     static func handle(_ display:String,_ command:String)->[String:Any]? {
         let parts=command.split(separator:"/").map(String.init)
-        guard let verb=parts.first,["live-prepare","live-place"].contains(verb) else {return nil}
+        guard let verb=parts.first,["live-prepare","live-place","live-place-control"].contains(verb) else {return nil}
         guard parts.count==3,let desired=LiveViewerPolicy(mini:parts[1]),
               let (screen,managed)=target(display,parts[2]) else {return ["error":"binding-missing"]}
         guard AXIsProcessTrusted() else {return ["error":"accessibility"]}
@@ -88,6 +114,9 @@ enum LiveDesktopPlacement {
             return ["status":"open"]
         }
         guard let app,let ax,let view=window(host,ax) else {return ["status":"waiting"]}
+        if desired == .physical, let error=applyInputMode(view,control:verb=="live-place-control") {
+            return ["error":error]
+        }
         var number:CGWindowID=0
         guard liveWindowNumber(view,&number) == .success,number>0 else {return ["error":"window-id"]}
         if (attr(view,"AXFullScreen") as? Bool)==true {
@@ -114,6 +143,6 @@ enum LiveDesktopPlacement {
               bounds.contains(CGPoint(x:rect.midX,y:rect.midY)),belongs() else {return ["status":"placing"]}
         guard let focused=attr(ax,kAXFocusedWindowAttribute as String),CFEqual(focused,view) else {return ["status":"placing"]}
         closingAt[host]=nil
-        return ["status":"placed","host":host,"window":number,"display":display,"space":parts[2],"mode":mode(view)]
+        return ["status":"placed","host":host,"window":number,"display":display,"space":parts[2],"mode":mode(view),"input":desired == .physical ? (verb=="live-place-control" ? "control" : "observe") : "system"]
     }
 }
