@@ -246,3 +246,7 @@ Compile `shared/peer_link.swift` into the device's bridge, call
 returns `true`, and call `peerLinkStart` with a closure that runs an action by
 name. `vn11/vn11_bridge.swift` (`RemoteAction`, `dispatch`, `performLocal`) is
 the working example.
+
+## Echo 账户与双机会话
+
+[在配对的另一台 Mac 上更新、登录并验证 Ticket 绑定](ECHO-PEER-UPDATE.md)。
