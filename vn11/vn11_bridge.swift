@@ -1047,7 +1047,7 @@ if peerConfig.role == "receiver" {
     writeBridgeStatus(mode: "peer-receiver", device: "none", detail: "running actions forwarded by the other Mac")
     fputs("VN11 bridge is running as a peer receiver (no HID).\n", stderr)
     let receiverApp = NSApplication.shared
-    receiverApp.setActivationPolicy(.prohibited)
+    receiverApp.setActivationPolicy(.accessory)
     receiverApp.run()
     exit(0)
 }

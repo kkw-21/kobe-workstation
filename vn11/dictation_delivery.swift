@@ -28,12 +28,26 @@ struct DictationDelivery {
 
     func begin() -> String? { sender.request(type: "dictation", body: "begin:" + id, attempts: 3) }
 
-    func send(_ text: String) -> String {
+    func beginEditor(reviewOnly: Bool = false) -> String? {
+        sender.request(type: "dictation", body: (reviewOnly ? "recover:" : "editor:") + id, attempts: 3)
+    }
+    func editorCommand(_ command: String) -> String? {
+        sender.request(type: "dictation", body: command + ":" + id, attempts: 2)
+    }
+
+    func send(_ text: String, resumeEditor: Bool = false) -> String {
         let data = Data(text.utf8)
         guard !data.isEmpty, data.count <= 1024 * 1024 else { return "size" }
         let key = deliveryKey(sender.config)
-        var index = 0
-        for start in stride(from: 0, to: data.count, by: 4096) {
+        var first = 0
+        if resumeEditor {
+            guard let state = editorCommand("status") else { return "offline" }
+            guard state.hasPrefix("part:") else { return state }
+            guard let index = Int(state.dropFirst(5)), index >= 0, index <= (data.count + 4095) / 4096 else { return "invalid" }
+            first = index
+        }
+        var index = first
+        for start in stride(from: first * 4096, to: data.count, by: 4096) {
             let chunk = data[start..<min(start + 4096, data.endIndex)]
             let header = "part:\(id):\(index)"
             guard let sealed = try? AES.GCM.seal(chunk, using: key, authenticating: Data(header.utf8)),
@@ -147,7 +161,92 @@ private struct PasteFocus {
     }
 }
 
+// The receiver owns the visible editor. Showing it does not activate the
+// bridge or take focus from the document that will receive the transcript.
+private final class StarbaseDraftPanel: NSObject, NSWindowDelegate {
+    let window: NSPanel
+    let editor = NSTextView()
+    let hint = NSTextField(labelWithString: "正在准备听写…")
+    let pasteButton = NSButton()
+    var retry: (() -> Void)?
+    var dismiss: (() -> Void)?
+
+    override init() {
+        window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 165),
+                         styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init()
+        window.title = "Starbase 听写"
+        window.isReleasedWhenClosed = false
+        window.hidesOnDeactivate = false
+        window.becomesKeyOnlyIfNeeded = true
+        window.level = .floating
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.delegate = self
+        hint.frame = NSRect(x: 14, y: 128, width: 426, height: 24)
+        let scroll = NSScrollView(frame: NSRect(x: 14, y: 49, width: 422, height: 74))
+        scroll.borderType = .bezelBorder
+        scroll.hasVerticalScroller = true
+        editor.frame = scroll.contentView.bounds
+        editor.autoresizingMask = .width
+        editor.isRichText = false
+        editor.isEditable = true
+        editor.font = .systemFont(ofSize: 16)
+        scroll.documentView = editor
+        pasteButton.title = "粘贴"
+        pasteButton.target = self
+        pasteButton.action = #selector(attempt)
+        pasteButton.frame = NSRect(x: 354, y: 10, width: 84, height: 30)
+        pasteButton.isHidden = true
+        for view in [hint, scroll, pasteButton] { window.contentView?.addSubview(view) }
+        window.center()
+    }
+
+    func review(_ text: String, hint message: String) {
+        editor.string = text
+        editor.isEditable = true
+        pasteButton.isHidden = false
+        hint.stringValue = message
+        window.orderFrontRegardless()
+    }
+
+    @objc private func attempt() { retry?() }
+    func windowWillClose(_ notification: Notification) { dismiss?() }
+}
+
 final class DictationReceiver {
+    private var panel: StarbaseDraftPanel?
+    private var originalBundle: String?
+    private var pendingReview = false
+    private var reviewOnly = false
+
+    private func closeEditor() {
+        panel?.window.delegate = nil
+        panel?.window.close()
+        panel = nil
+        pendingReview = false
+    }
+
+    private func retryEditor() {
+        guard pendingReview, let panel else { return }
+        let text = panel.editor.string
+        guard !text.isEmpty else { return }
+        panel.window.orderOut(nil)
+        guard let target = PasteFocus.current(prepare: true), originalBundle == nil || target.bundle == originalBundle else {
+            panel.review(text, hint: "请点回目标应用的输入框，再按 OK。")
+            return
+        }
+        focus = target
+        let result = paste(text)
+        focus = nil
+        if result == "paste-posted" {
+            receipt = result
+            closeEditor()
+        } else {
+            panel.review(text, hint: "文字已保留。请点回目标输入框，再按 OK。")
+        }
+        peerLog("Starbase draft retry " + result)
+    }
+
     private var id: String?
     private var focus: PasteFocus?
     private var buffer = Data()
@@ -158,20 +257,58 @@ final class DictationReceiver {
     func handle(_ body: String) -> String {
         let parts = body.split(separator: ":", maxSplits: 3).map(String.init)
         guard parts.count >= 2, UUID(uuidString: parts[1]) != nil else { return "invalid" }
-        if parts[0] == "begin" {
+        let wantsEditor = parts[0] == "editor" || parts[0] == "recover"
+        if wantsEditor || parts[0] == "begin" {
+            if id != parts[1], let panel {
+                if pendingReview {
+                    if parts[0] == "editor" { retryEditor(); return "handled" }
+                    return "busy"
+                }
+                if expiry > Date() { panel.window.orderFrontRegardless(); return "busy" }
+                closeEditor()
+            }
             if id == parts[1], expiry > Date() { return receipt ?? ("ready:" + (focus?.bundle ?? "")) }
             guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { return "needs-accessibility" }
-            guard let target = PasteFocus.current(prepare: true) else { return "no-field" }
+            let target = PasteFocus.current(prepare: true)
+            guard wantsEditor || target != nil else { return "no-field" }
+            reviewOnly = parts[0] == "recover"
+            originalBundle = target?.bundle
             focus = target
             id = parts[1]
             buffer = Data()
             nextPart = 0
             receipt = nil
             expiry = Date().addingTimeInterval(1800)
-            return "ready:" + target.bundle
+            if wantsEditor {
+                let draft = StarbaseDraftPanel()
+                draft.retry = { [weak self] in self?.retryEditor() }
+                draft.dismiss = { [weak self] in
+                    self?.receipt = "cancelled"
+                    self?.focus = nil
+                    self?.buffer.removeAll()
+                    self?.panel = nil
+                    self?.pendingReview = false
+                }
+                panel = draft
+                draft.window.orderFrontRegardless()
+                let session = id
+                DispatchQueue.main.asyncAfter(deadline: .now()+1800) { [weak self] in
+                    guard let self, self.id == session, !self.pendingReview else { return }
+                    self.closeEditor()
+                }
+            }
+            return "ready:" + (target?.bundle ?? "")
         }
         guard expiry > Date(), id == parts[1] else { return "expired" }
         if let receipt { return receipt }
+        if parts[0] == "status" { return "part:" + String(nextPart) }
+        if parts[0] == "cancel" {
+            closeEditor(); focus = nil; buffer.removeAll(); receipt = "cancelled"; return "cancelled"
+        }
+        if parts[0] == "recording" || parts[0] == "transcribing" {
+            panel?.hint.stringValue = parts[0] == "recording" ? "正在听写。再按一次 OK 结束。" : "正在转写…"
+            return "ok"
+        }
         if parts[0] == "part", parts.count == 4, let index = Int(parts[2]), index == nextPart,
            let data = Data(base64Encoded: parts[3]), data.count <= 4124,
            let box = try? AES.GCM.SealedBox(combined: data),
@@ -184,7 +321,18 @@ final class DictationReceiver {
         guard parts.count == 3, parts[0] == "paste", Int(parts[2]) == nextPart, nextPart > 0,
               let text = String(data: buffer, encoding: .utf8) else { return "invalid" }
         buffer = Data()
-        let result = paste(text)
+        let typed = panel?.editor.string ?? ""
+        let draft = typed.isEmpty ? text : typed + "\n" + text
+        panel?.editor.string = draft
+        var result = typed.isEmpty && !reviewOnly ? paste(text) : "review"
+        if let panel {
+            if result == "paste-posted" { closeEditor() }
+            else {
+                pendingReview = true
+                panel.review(draft, hint: "文字已保留。请点回目标输入框，再按 OK。")
+                result = "draft-on-starbase"
+            }
+        }
         receipt = result
         focus = nil
         peerLog("dictation receiver " + result)
