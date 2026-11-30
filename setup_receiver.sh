@@ -25,7 +25,7 @@ echo "==> Building"
 /bin/mkdir -p .build/vn11 .build/tool
 /bin/cp vn11/vn11_bridge.swift .build/vn11/main.swift
 /bin/cp shared/peer_tool.swift .build/tool/main.swift
-/usr/bin/swiftc .build/vn11/main.swift shared/peer_link.swift shared/actions.swift shared/accessory_profile.swift shared/accessory_router.swift vn11/remote_dictation.swift -o .build/LovelyRemoteReceiver
+/usr/bin/swiftc .build/vn11/main.swift shared/peer_link.swift shared/actions.swift shared/accessory_profile.swift shared/accessory_router.swift vn11/remote_dictation.swift vn11/dictation_delivery.swift -o .build/LovelyRemoteReceiver
 /usr/bin/swiftc .build/tool/main.swift shared/peer_link.swift -o .build/WorkstationPeer
 ./shared/sign.sh com.kobe.workstation.receiver .build/LovelyRemoteReceiver
 

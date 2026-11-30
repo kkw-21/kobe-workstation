@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreAudio
 
 private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
@@ -35,40 +36,46 @@ private struct Viewer {
         return current.name == name && CFEqual(window, current.window) && CFEqual(canvas, current.canvas)
     }
 
-    // Resolve the menu labels in the viewer's own localization, including
-    // installations with a per-app language different from the system language.
-    func shareClipboard() -> Bool {
-        let ax = AXUIElementCreateApplication(app.processIdentifier)
-        guard let bar = element(ax, "AXMenuBar"), let menus = attribute(bar, "AXChildren") as? [AXUIElement] else { return false }
-        var edit = Set(["Edit"])
-        var shared = Set(["Use Shared Clipboard"])
-        var send = Set(["Send Clipboard"])
-        if let url = app.bundleURL?.appendingPathComponent("Contents/Resources/MainMenu.loctable"),
-           let data = try? Data(contentsOf: url),
-           let table = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String:Any] {
-            for case let language as [String:String] in table.values {
-                if let value = language["163.title"] { edit.insert(value) }
-                if let value = language["100521.title"] { shared.insert(value) }
-                if let value = language["281.title"] { send.insert(value) }
-            }
+
+}
+
+// Query Core Audio for capture by the local ChatGPT application or its audio
+// helper. Merely posting a toggle does not tell us whether recording started.
+enum ChatGPTMicrophone {
+    static var active: Bool? {
+        guard #available(macOS 14.2, *) else { return nil }
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var address = property(kAudioHardwarePropertyProcessObjectList)
+        var bytes: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &bytes) == noErr, bytes > 0 else { return nil }
+        var processes = [AudioObjectID](repeating: 0, count: Int(bytes) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &bytes, &processes) == noErr else { return nil }
+        var foundIdle = false
+        for process in processes {
+            var bundle = property(kAudioProcessPropertyBundleID)
+            var name: Unmanaged<CFString>?
+            var length = UInt32(MemoryLayout.size(ofValue: name))
+            guard AudioObjectGetPropertyData(process, &bundle, 0, nil, &length, &name) == noErr,
+                  let id = name?.takeRetainedValue() as String?,
+                  ["com.openai.codex", "com.openai.chat"].contains(where: { id == $0 || id.hasPrefix($0 + ".") }) else { continue }
+            var input = property(kAudioProcessPropertyIsRunningInput)
+            var running: UInt32 = 0
+            length = UInt32(MemoryLayout.size(ofValue: running))
+            guard AudioObjectGetPropertyData(process, &input, 0, nil, &length, &running) == noErr else { continue }
+            if running != 0 { return true }
+            foundIdle = true
         }
-        for menu in menus where edit.contains(attribute(menu, "AXTitle") as? String ?? "") {
-            guard let submenu = (attribute(menu, "AXChildren") as? [AXUIElement])?.first,
-                  let items = attribute(submenu, "AXChildren") as? [AXUIElement] else { continue }
-            func item(_ names: Set<String>) -> AXUIElement? {
-                items.first { names.contains(attribute($0, "AXTitle") as? String ?? "") }
-            }
-            guard let toggle = item(shared) else { continue }
-            if let mark = attribute(toggle, "AXMenuItemMarkChar") as? String, !mark.isEmpty { return true }
-            guard let manual = item(send), (attribute(manual, "AXEnabled") as? NSNumber)?.boolValue == true else { return false }
-            return AXUIElementPerformAction(manual, kAXPressAction as CFString) == .success
-        }
-        return false
+        return foundIdle ? false : nil
+    }
+
+    private static func property(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     }
 }
 
 final class RemoteDictation: NSObject, NSWindowDelegate {
     static let shared = RemoteDictation()
+    private var delivery: DictationDelivery?
     private var target: Viewer?
     private var window: NSPanel?
     private let editor = NSTextView()
@@ -77,6 +84,8 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     private var finishing = false
     private var generation = 0
     private var needsDictationStart = false
+    private var awaitingMicrophone = false
+    private var stopWhenReady = false
     private var recording = false
     private var discardResult = false
 
@@ -99,16 +108,27 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
 
     // Called on the HID run loop. Pin the viewer at the first physical OK.
     func handleOK() -> Bool {
+        // A draft on another display must never capture an OK intended for a local app.
         if target != nil {
-            if window?.isKeyWindow == true || recording { finish() }
-            else if !finishing {
-                NSApp.activate(ignoringOtherApps: true)
-                window?.makeKeyAndOrderFront(nil)
-            }
+            guard NSApp.isActive, window?.isKeyWindow == true else { return false }
+            finish()
             return true
         }
         guard let viewer = Viewer.focused() else { return false }
+        if ChatGPTMicrophone.active == true {
+            // This tap belongs to the already-running local dictation.
+            tapRightControl()
+            return true
+        }
+        let transaction = DictationDelivery(host: viewer.name)
+        let readiness = transaction?.begin()
+        delivery = readiness?.hasPrefix("ready:") == true ? transaction : nil
         present(viewer)
+        if delivery == nil {
+            needsDictationStart = false
+            hint.stringValue = readiness == "needs-accessibility" ? "请在目标 Mac 授予 VN11 辅助功能权限。" : "请先选中目标 Mac 的输入框，确认接收器已连接。"
+            peerLog("dictation receiver unavailable: " + (readiness ?? "offline"))
+        }
         return true
     }
 
@@ -175,10 +195,42 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
                 return
             }
             panel.makeFirstResponder(self.editor)
+            guard ChatGPTMicrophone.active == false else {
+                self.hint.stringValue = "无法确认 ChatGPT 麦克风空闲，请取消后重试。"
+                return
+            }
+            self.awaitingMicrophone = true
+            self.hint.stringValue = "正在等 ChatGPT 打开麦克风…"
             tapRightControl()
-            self.recording = true
-            self.hint.stringValue = "对着 MacBook 说话，再按 OK 结束 ChatGPT 听写。"
-            peerLog("ChatGPT single-tap start requested for " + (self.target?.name ?? "viewer"))
+            peerLog("ChatGPT start requested for " + (self.target?.name ?? "viewer"))
+            self.observeMicrophone(session, deadline: .now() + 10)
+        }
+    }
+
+    private func observeMicrophone(_ session: Int, deadline: DispatchTime) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            guard self.generation == session, let viewer = self.target, !self.finishing else { return }
+            let active = ChatGPTMicrophone.active
+            if self.awaitingMicrophone {
+                if active == true {
+                    self.awaitingMicrophone = false
+                    self.recording = true
+                    peerLog("ChatGPT microphone active for " + viewer.name)
+                    self.hint.stringValue = "麦克风已打开。请说话，再按 OK 粘贴。"
+                    if self.stopWhenReady { self.finish(); return }
+                } else if DispatchTime.now() >= deadline {
+                    self.awaitingMicrophone = false
+                    self.hint.stringValue = "未检测到 ChatGPT 开始录音，请取消后重试。"
+                    if self.discardResult { self.window?.close() }
+                    return
+                }
+            } else if self.recording, active == false {
+                // A physical Control tap or ChatGPT itself may have stopped it.
+                self.recording = false
+                self.finish()
+                return
+            }
+            self.observeMicrophone(session, deadline: deadline)
         }
     }
 
@@ -189,23 +241,26 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     }
 
     @objc private func closePanel() {
-        if recording || finishing {
+        if recording || awaitingMicrophone || finishing {
             discardResult = true
-            if recording { finish() }
+            if recording || awaitingMicrophone { finish() }
             hint.stringValue = "已取消，等待 ChatGPT 结束本次听写。"
         } else { window?.close() }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !recording && !finishing else { closePanel(); return false }
+        guard !recording && !awaitingMicrophone && !finishing else { closePanel(); return false }
         return true
     }
 
     func windowWillClose(_ notification: Notification) {
         recording = false
+        awaitingMicrophone = false
+        stopWhenReady = false
         discardResult = false
         generation += 1
         target = nil
+        delivery = nil
         window = nil
         finishing = false
         editor.string = ""
@@ -213,13 +268,16 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
 
     @objc private func finish() {
         guard !finishing, let viewer = target else { return }
+        if awaitingMicrophone { stopWhenReady = true; return }
         finishing = true
         let session = generation
         needsDictationStart = false
         if recording {
             recording = false
-            tapRightControl()
-            peerLog("ChatGPT single-tap finish requested for " + viewer.name)
+            if ChatGPTMicrophone.active == true {
+                tapRightControl()
+                peerLog("ChatGPT finish requested for " + viewer.name)
+            }
         }
         hint.stringValue = "正在等 ChatGPT 把转写文字填进本地输入框…"
         // ChatGPT can return the final transcript asynchronously after the
@@ -269,31 +327,22 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
                 else { self.fallback() }
                 return
             }
-            let board = NSPasteboard.general
-            board.clearContents()
-            guard board.setString(text, forType: .string), viewer.shareClipboard() else { self.fallback(); return }
-            let change = board.changeCount
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                guard self.generation == session else { return }
-                if self.discardResult { self.window?.close(); return }
-                guard viewer.matchesFocus(), board.changeCount == change,
-                      CGPreflightPostEventAccess(),
-                      let commandDown = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: true),
-                      let commandUp = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: false),
-                      let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
-                      let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false) else { self.fallback(); return }
-                commandDown.flags = .maskCommand
-                commandUp.flags = []
-                down.flags = .maskCommand
-                up.flags = .maskCommand
-                commandDown.post(tap: .cghidEventTap)
-                usleep(25000)
-                down.post(tap: .cghidEventTap)
-                usleep(25000)
-                up.post(tap: .cghidEventTap)
-                commandUp.post(tap: .cghidEventTap)
-                peerLog("dictation paste requested for " + viewer.name)
-                self.window?.close()
+            guard let delivery = self.delivery else { self.fallback(); return }
+            // Never re-send an unconfirmed commit from the UI. Its first copy
+            // may already have inserted the text even when the reply was lost.
+            self.delivery = nil
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = delivery.send(text)
+                DispatchQueue.main.async {
+                    guard self.generation == session else { return }
+                    peerLog("dictation " + viewer.name + " receipt: " + result)
+                    if ["inserted", "paste-posted"].contains(result) {
+                        self.window?.close()
+                    } else {
+                        self.fallback()
+                        self.hint.stringValue = "远端未确认插入（" + result + "），可复制本地文字。"
+                    }
+                }
             }
         }
     }

@@ -1024,6 +1024,11 @@ if CommandLine.arguments.dropFirst().first == "--check-binding" {
     exit(0)
 }
 
+if peerConfig.role == "receiver" && peerConfig.accessoriesOnly {
+    let receiver = DictationReceiver()
+    peerDictationProvider = { body in DispatchQueue.main.sync { receiver.handle(body) } }
+}
+
 peerLinkStart { name, _ in
     guard let action = RemoteAction(rawValue: name) else {
         fputs("Peer sent unknown button '\(name)'\n", stderr)
@@ -1040,7 +1045,10 @@ AccessoryRouter.shared.start()
 if peerConfig.role == "receiver" {
     writeBridgeStatus(mode: "peer-receiver", device: "none", detail: "running actions forwarded by the other Mac")
     fputs("VN11 bridge is running as a peer receiver (no HID).\n", stderr)
-    dispatchMain()
+    let receiverApp = NSApplication.shared
+    receiverApp.setActivationPolicy(.prohibited)
+    receiverApp.run()
+    exit(0)
 }
 
 writeBridgeStatus(mode: "starting", device: "unknown", detail: "initializing IOHID manager")
