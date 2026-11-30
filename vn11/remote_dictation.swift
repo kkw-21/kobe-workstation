@@ -100,6 +100,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     private var generation = 0
     private var needsDictationStart = false
     private var awaitingMicrophone = false
+    private var finishOnFocus = false
     private var stopWhenReady = false
     private var recording = false
     private var discardResult = false
@@ -137,9 +138,15 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     func handlePhysicalOK(host: String) -> Bool {
         guard ["starbase", "starbase.local"].contains(host.lowercased()) else { return false }
         if target != nil {
-            // An unfinished draft already owns the receiver transaction.
+            // The second physical OK may arrive after Universal Control
+            // took key focus. Finish the same transaction once the editor is key.
+            if case .physicalStarbase = target { finishOnFocus = true }
             NSApp.activate(ignoringOtherApps: true)
             window?.makeKeyAndOrderFront(nil)
+            if finishOnFocus, window?.isKeyWindow == true {
+                finishOnFocus = false
+                finish()
+            }
             return true
         }
         begin(.physicalStarbase)
@@ -154,13 +161,26 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         }
         let transaction = DictationDelivery(host: destination.name)
         let readiness = transaction?.begin()
-        delivery = readiness?.hasPrefix("ready:") == true ? transaction : nil
-        present(destination)
-        if delivery == nil {
-            needsDictationStart = false
-            hint.stringValue = readiness == "needs-accessibility" ? "请在目标 Mac 授予 VN11 辅助功能权限。" : "请先选中目标 Mac 的输入框，确认接收器已连接。"
+        guard let transaction, readiness?.hasPrefix("ready:") == true else {
+            let message = readiness == "needs-accessibility" ? "请在目标 Mac 授予 VN11 辅助功能权限。" :
+                "请在 " + destination.name + " 点进输入框，再按 OK。"
+            let notice = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 54),
+                                 styleMask: [.nonactivatingPanel, .titled], backing: .buffered, defer: false)
+            notice.title = "听写未开始"
+            notice.isReleasedWhenClosed = false
+            notice.hidesOnDeactivate = false
+            notice.ignoresMouseEvents = true
+            let label = NSTextField(labelWithString: message)
+            label.frame = NSRect(x: 14, y: 16, width: 335, height: 22)
+            notice.contentView?.addSubview(label)
+            notice.center()
+            notice.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { notice.close() }
             peerLog("dictation receiver unavailable: " + (readiness ?? "offline"))
+            return
         }
+        delivery = transaction
+        present(destination)
     }
 
     private func present(_ destination: DictationTarget) {
@@ -208,6 +228,20 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
                 panel.setFrameOrigin(NSPoint(x:center.x - panel.frame.width / 2, y:center.y - panel.frame.height / 2))
             }
         }
+        // On the physical display the two OK presses are the controls. Keep
+        // a real first responder for ChatGPT without showing the draft form.
+        if case .physicalStarbase = destination {
+            panel.setContentSize(NSSize(width: 435, height: 38))
+            scroll.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
+            scroll.alphaValue = 0
+            paste.isHidden = true
+            cancel.isHidden = true
+            hint.frame = NSRect(x: 12, y: 7, width: 410, height: 23)
+            if let screen = NSScreen.main {
+                panel.setFrameTopLeftPoint(NSPoint(x: screen.visibleFrame.minX + 16,
+                                                   y: screen.visibleFrame.maxY - 12))
+            }
+        }
         needsDictationStart = true
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -215,6 +249,10 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        if finishOnFocus {
+            finishOnFocus = false
+            finish()
+        }
         guard needsDictationStart, let panel = window else { return }
         let session = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
@@ -288,6 +326,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         recording = false
         awaitingMicrophone = false
         stopWhenReady = false
+        finishOnFocus = false
         discardResult = false
         generation += 1
         target = nil
@@ -299,7 +338,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
 
     @objc private func finish() {
         guard !finishing, let destination = target else { return }
-        if awaitingMicrophone { stopWhenReady = true; return }
+        if needsDictationStart || awaitingMicrophone { stopWhenReady = true; return }
         finishing = true
         let session = generation
         needsDictationStart = false
@@ -389,6 +428,12 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
 
     private func fallback() {
         // Keep the draft if the original session disconnected or lost control.
+        if let panel = window, let scroll = editor.enclosingScrollView, scroll.alphaValue == 0 {
+            panel.setContentSize(NSSize(width: 465, height: 190))
+            scroll.frame = NSRect(x: 16, y: 50, width: 433, height: 96)
+            scroll.alphaValue = 1
+            hint.frame = NSRect(x: 16, y: 153, width: 433, height: 26)
+        }
         copyButton.isHidden = false
         hint.stringValue = "请重新选中原输入框，或从这里复制文字。"
         finishing = false

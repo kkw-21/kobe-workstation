@@ -55,19 +55,50 @@ private struct PasteFocus {
     let pid: pid_t
     let bundle: String
 
-    static func current() -> PasteFocus? {
-        guard let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
+    // Universal Control can own the frontmost process while the receiving
+    // app still owns the menu bar and the focused document on this Mac.
+    static func current(prepare: Bool = false) -> PasteFocus? {
+        let workspace = NSWorkspace.shared
+        guard let front = workspace.frontmostApplication else { return nil }
+        let underUniversalControl = front.bundleIdentifier == "com.apple.universalcontrol"
+        guard let app = underUniversalControl ? workspace.menuBarOwningApplication : front,
+              let id = app.bundleIdentifier,
               id != "com.apple.loginwindow" else { return nil }
-        let pid = app.processIdentifier
-        let owner = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(owner, 0.45)
-        guard let raw = axValue(owner, kAXFocusedUIElementAttribute as CFString),
-              CFGetTypeID(raw) == AXUIElementGetTypeID(),
-              let w = axValue(owner, kAXFocusedWindowAttribute as CFString),
-              CFGetTypeID(w) == AXUIElementGetTypeID() else { return nil }
-        let field = raw as! AXUIElement
-        guard axValue(field, kAXSubroleAttribute as CFString) as? String != "AXSecureTextField" else { return nil }
-        return PasteFocus(field: field, window: w as! AXUIElement, pid: pid, bundle: id)
+        let owner = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(owner, 0.25)
+        func element(_ object: AXUIElement, _ key: String) -> AXUIElement? {
+            guard let value = axValue(object, key as CFString),
+                  CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        func snapshot() -> PasteFocus? {
+            guard let field = element(owner, kAXFocusedUIElementAttribute),
+                  axValue(field, kAXSubroleAttribute as CFString) as? String != "AXSecureTextField",
+                  let window = element(field, kAXWindowAttribute) ?? element(owner, kAXFocusedWindowAttribute)
+            else { return nil }
+            return PasteFocus(field: field, window: window, pid: app.processIdentifier, bundle: id)
+        }
+        if underUniversalControl && prepare {
+            guard workspace.menuBarOwningApplication?.processIdentifier == app.processIdentifier else { return nil }
+            let raised = AXUIElementSetAttributeValue(owner, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            if raised != .success { _ = app.activate(options: []) }
+            for _ in 0..<8 {
+                if workspace.frontmostApplication?.processIdentifier == app.processIdentifier { break }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.025))
+            }
+            guard workspace.frontmostApplication?.processIdentifier == app.processIdentifier else {
+                peerLog("dictation receiver could not activate the menu bar owner")
+                return nil
+            }
+        }
+        if let focus = snapshot() { return focus }
+        guard prepare else { return nil }
+        _ = AXUIElementSetAttributeValue(owner, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        for _ in 0..<4 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.035))
+            if let focus = current() { return focus.pid == app.processIdentifier ? focus : nil }
+        }
+        return nil
     }
 
     func matches(_ other: PasteFocus) -> Bool {
@@ -89,7 +120,7 @@ final class DictationReceiver {
         if parts[0] == "begin" {
             if id == parts[1], expiry > Date() { return receipt ?? ("ready:" + (focus?.bundle ?? "")) }
             guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { return "needs-accessibility" }
-            guard let target = PasteFocus.current() else { return "no-field" }
+            guard let target = PasteFocus.current(prepare: true) else { return "no-field" }
             focus = target
             id = parts[1]
             buffer = Data()
@@ -120,13 +151,21 @@ final class DictationReceiver {
     }
 
     private func paste(_ text: String) -> String {
-        guard let focus, let current = PasteFocus.current(), focus.matches(current) else { return "focus-changed" }
+        guard let focus else { return "focus-changed" }
+        let workspace = NSWorkspace.shared
+        let front = workspace.frontmostApplication
+        if front?.bundleIdentifier == "com.apple.universalcontrol" {
+            guard workspace.menuBarOwningApplication?.processIdentifier == focus.pid else { return "focus-changed" }
+        } else if front?.processIdentifier != focus.pid { return "focus-changed" }
+        guard let current = PasteFocus.current(prepare: true), focus.matches(current),
+              workspace.frontmostApplication?.processIdentifier == focus.pid else { return "focus-changed" }
         let board = NSPasteboard.general
         board.clearContents()
         guard board.setString(text, forType: .string) else { return "clipboard-error" }
         guard let stillFocused = PasteFocus.current(), focus.matches(stillFocused) else { return "clipboard-only" }
         // Use the same local Command-V chord as the confirmed mouse side-button
         // mapping. Rich editors receive a normal paste event and update their model.
+        guard workspace.frontmostApplication?.processIdentifier == focus.pid else { return "clipboard-only" }
         tapCombo(KeyCombo(keyCode: 9, flags: .maskCommand, osModifiers: ["command"]))
         return "paste-posted"
     }
