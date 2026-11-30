@@ -304,9 +304,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     }
 
     @objc private func copyDraft() {
-        let board = NSPasteboard.general
-        board.clearContents()
-        if board.setString(editor.string, forType: .string) { closePanel() }
+        if WorkstationClipboard.write(editor.string, for: .userCopy) { closePanel() }
     }
 
     @objc private func closePanel() {

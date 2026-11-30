@@ -200,9 +200,7 @@ final class DictationReceiver {
         } else if front?.processIdentifier != focus.pid { return "focus-changed" }
         guard let current = PasteFocus.current(prepare: true), focus.matches(current),
               workspace.frontmostApplication?.processIdentifier == focus.pid else { return "focus-changed" }
-        let board = NSPasteboard.general
-        board.clearContents()
-        guard board.setString(text, forType: .string) else { return "clipboard-error" }
+        guard WorkstationClipboard.write(text, for: .localInsertion) else { return "clipboard-error" }
         guard let stillFocused = PasteFocus.current(), focus.matches(stillFocused) else { return "clipboard-only" }
         // Use the same local Command-V chord as the confirmed mouse side-button
         // mapping. Rich editors receive a normal paste event and update their model.

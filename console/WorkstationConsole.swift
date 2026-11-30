@@ -146,7 +146,7 @@ struct ConsoleWindow: View {
                                 Text("Output").font(.headline)
                                 Spacer()
                                 if model.submitting { ProgressView().controlSize(.small) }
-                                Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(model.text,forType:.string) } label: {
+                                Button { WorkstationClipboard.write(model.text, for: .userCopy) } label: {
                                     Image(systemName:"doc.on.doc")
                                 }.buttonStyle(.borderless).disabled(model.text.isEmpty).help("Copy output").accessibilityLabel("Copy output")
                             }
