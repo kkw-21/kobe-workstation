@@ -126,7 +126,7 @@ final class AccessoryRouter {
         peerLog("route " + message)
     }
 
-    func forward(_ button: String) -> Bool {
+    func forward(_ button: String, handlePhysicalTarget: ((String) -> Bool)? = nil) -> Bool {
         guard peerConfig.role == "sender" else { return false }
         guard !targets.isEmpty else { return peerForward(button: button) }
         guard accessoryButtonAllowed(button, channel: peerChannel) else { return false }
@@ -140,10 +140,12 @@ final class AccessoryRouter {
         var winner = recent.flatMap { $0.1 > local + 0.012 ? $0.0 : nil }
         // The local and remote cursors can move together over a controlling
         // Screen Sharing canvas. Only consider that canvas at the local cursor.
+        var viaViewer = false
         if local >= (recent?.1 ?? -.infinity) - 0.12, let host = controlledViewer(),
            let viewer = targets.first(where: { $0.name.lowercased() == host || $0.name.lowercased() == host + ".local" }),
            winner == nil || winner === viewer {
             winner = viewer
+            viaViewer = true
         }
         guard let winner else {
             record(button, "本机", "local")
@@ -151,6 +153,10 @@ final class AccessoryRouter {
         }
         guard now - winner.sample.heard < 1 else {
             record(button, winner.name, "unavailable")
+            return true
+        }
+        if !viaViewer, handlePhysicalTarget?(winner.name) == true {
+            record(button, winner.name, "dictation")
             return true
         }
         let reply = winner.sender.request(type: "evt", body: "\(button):tap:\(peerForcedIdleMs)", attempts: 3)

@@ -562,9 +562,10 @@ func performLocal(_ action: RemoteAction) {
 }
 
 func dispatch(_ action: RemoteAction) {
-    if action == .ok, peerConfig.role == "sender", configuredAction(.ok) == nil,
-       RemoteDictation.shared.handleOK() { return }
-    if AccessoryRouter.shared.forward(action.rawValue) {
+    let defaultOK = action == .ok && peerConfig.role == "sender" && configuredAction(.ok) == nil
+    if defaultOK, RemoteDictation.shared.handleOK() { return }
+    let physicalOK = defaultOK ? RemoteDictation.shared.handlePhysicalOK(host:) : nil
+    if AccessoryRouter.shared.forward(action.rawValue, handlePhysicalTarget: physicalOK) {
         logAction("VN11", "\(action.rawValue) -> handled by the other Mac")
         return
     }
