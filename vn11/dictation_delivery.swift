@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CryptoKit
+import Carbon
 
 // Text stays encrypted on the paired VN11 channel. Each operation has one
 // UUID from focus capture to commit. A repeated commit cannot paste twice.
@@ -50,7 +51,19 @@ private func axValue(_ target: AXUIElement, _ key: CFString) -> CFTypeRef? {
 }
 
 private struct PasteFocus {
-    let field: AXUIElement
+    enum Anchor {
+        case field(AXUIElement)
+        case chatWindow([UInt32])
+
+        // Record counts only. A click or keystroke can change the DOM caret
+        // inside the same Electron window even when AX exposes no element.
+        static func inputCounts() -> [UInt32] {
+            [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown].map {
+                CGEventSource.counterForEventType(.combinedSessionState, eventType: $0)
+            }
+        }
+    }
+    let anchor: Anchor
     let window: AXUIElement
     let pid: pid_t
     let bundle: String
@@ -59,11 +72,17 @@ private struct PasteFocus {
     // app still owns the menu bar and the focused document on this Mac.
     static func current(prepare: Bool = false) -> PasteFocus? {
         let workspace = NSWorkspace.shared
-        guard let front = workspace.frontmostApplication else { return nil }
+        guard let front = workspace.frontmostApplication else {
+            if prepare { peerLog("dictation receiver: no frontmost application") }
+            return nil
+        }
         let underUniversalControl = front.bundleIdentifier == "com.apple.universalcontrol"
         guard let app = underUniversalControl ? workspace.menuBarOwningApplication : front,
               let id = app.bundleIdentifier,
-              id != "com.apple.loginwindow" else { return nil }
+              id != "com.apple.loginwindow" else {
+            if prepare { peerLog("dictation receiver: no active document owner") }
+            return nil
+        }
         let owner = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(owner, 0.25)
         func element(_ object: AXUIElement, _ key: String) -> AXUIElement? {
@@ -72,11 +91,22 @@ private struct PasteFocus {
             return (value as! AXUIElement)
         }
         func snapshot() -> PasteFocus? {
-            guard let field = element(owner, kAXFocusedUIElementAttribute),
-                  axValue(field, kAXSubroleAttribute as CFString) as? String != "AXSecureTextField",
-                  let window = element(field, kAXWindowAttribute) ?? element(owner, kAXFocusedWindowAttribute)
-            else { return nil }
-            return PasteFocus(field: field, window: window, pid: app.processIdentifier, bundle: id)
+            guard !IsSecureEventInputEnabled() else { return nil }
+            var raw: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(owner, kAXFocusedUIElementAttribute as CFString, &raw)
+            if status == .success, let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() {
+                let field = raw as! AXUIElement
+                guard axValue(field, kAXSubroleAttribute as CFString) as? String != "AXSecureTextField",
+                      let window = element(field, kAXWindowAttribute) ?? element(owner, kAXFocusedWindowAttribute)
+                else { return nil }
+                return PasteFocus(anchor: .field(field), window: window, pid: app.processIdentifier, bundle: id)
+            }
+            // ChatGPT Work can return kAXErrorNoValue for its focused web
+            // editor while the window continues to accept ordinary Cmd-V.
+            guard id == "com.openai.codex", status == .noValue,
+                  let window = element(owner, kAXFocusedWindowAttribute) else { return nil }
+            return PasteFocus(anchor: .chatWindow(Anchor.inputCounts()), window: window,
+                              pid: app.processIdentifier, bundle: id)
         }
         if underUniversalControl && prepare {
             guard workspace.menuBarOwningApplication?.processIdentifier == app.processIdentifier else { return nil }
@@ -98,11 +128,22 @@ private struct PasteFocus {
             RunLoop.current.run(until: Date().addingTimeInterval(0.035))
             if let focus = current() { return focus.pid == app.processIdentifier ? focus : nil }
         }
+        var raw: CFTypeRef?
+        let fieldStatus = AXUIElementCopyAttributeValue(owner, kAXFocusedUIElementAttribute as CFString, &raw)
+        let role = element(owner, kAXFocusedUIElementAttribute).flatMap { axValue($0, kAXRoleAttribute as CFString) as? String }
+        let windowStatus = AXUIElementCopyAttributeValue(owner, kAXFocusedWindowAttribute as CFString, &raw)
+        peerLog("dictation focus unavailable for " + id + " field=" + String(fieldStatus.rawValue)
+                + " role=" + (role ?? "-") + " window=" + String(windowStatus.rawValue))
         return nil
     }
 
     func matches(_ other: PasteFocus) -> Bool {
-        pid == other.pid && CFEqual(window, other.window) && CFEqual(field, other.field)
+        guard pid == other.pid, CFEqual(window, other.window) else { return false }
+        switch (anchor, other.anchor) {
+        case let (.field(first), .field(second)): return CFEqual(first, second)
+        case let (.chatWindow(first), .chatWindow(second)): return first == second
+        default: return false
+        }
     }
 }
 
