@@ -370,6 +370,8 @@ final class PeerSender {
     let config: PeerConfig
     init(config: PeerConfig = peerConfig) { self.config = config }
 
+    deinit { closeSocket() }
+
     private var socketFD: Int32 = -1
     private var downUntil = Date.distantPast
     // Unanswered requests in a row. Wi-Fi between two Macs has slow moments,

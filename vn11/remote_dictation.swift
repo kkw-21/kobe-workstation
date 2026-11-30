@@ -96,6 +96,11 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     private let editor = NSTextView()
     private let hint = NSTextField(labelWithString: "")
     private let copyButton = NSButton()
+    private let pasteButton = NSButton()
+    private let cancelButton = NSButton()
+    private enum DraftRecovery { case refocus, copyOnly }
+    private var recovery: DraftRecovery?
+    private var originalApplication: String?
     private var finishing = false
     private var generation = 0
     private var needsDictationStart = false
@@ -162,8 +167,12 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         let transaction = DictationDelivery(host: destination.name)
         let readiness = transaction?.begin()
         guard let transaction, readiness?.hasPrefix("ready:") == true else {
-            let message = readiness == "needs-accessibility" ? "请在目标 Mac 授予 VN11 辅助功能权限。" :
-                "请在 " + destination.name + " 点进输入框，再按 OK。"
+            let message: String
+            switch readiness {
+            case nil: message = destination.name + " 未响应，请稍后再按 OK。"
+            case "needs-accessibility": message = "请在目标 Mac 授予 VN11 辅助功能权限。"
+            default: message = "请在 " + destination.name + " 点进输入框，再按 OK。"
+            }
             let notice = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 54),
                                  styleMask: [.nonactivatingPanel, .titled], backing: .buffered, defer: false)
             notice.title = "听写未开始"
@@ -179,6 +188,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
             peerLog("dictation receiver unavailable: " + (readiness ?? "offline"))
             return
         }
+        originalApplication = readiness.map { String($0.dropFirst("ready:".count)) }
         delivery = transaction
         present(destination)
     }
@@ -205,10 +215,18 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         scroll.documentView = editor
         hint.frame = NSRect(x: 16, y: 153, width: 433, height: 26)
         hint.stringValue = "正在准备 M3 上的 ChatGPT 听写…"
-        let paste = NSButton(title: "粘贴到 " + destination.name, target: self, action: #selector(finish))
+        let paste = pasteButton
+        paste.title = "粘贴到 " + destination.name
+        paste.target = self
+        paste.action = #selector(finish)
+        paste.isHidden = false
         paste.sizeToFit()
         paste.setFrameOrigin(NSPoint(x: 449 - paste.frame.width, y: 10))
-        let cancel = NSButton(title: "取消", target: self, action: #selector(closePanel))
+        let cancel = cancelButton
+        cancel.title = "取消"
+        cancel.target = self
+        cancel.action = #selector(closePanel)
+        cancel.isHidden = false
         cancel.frame = NSRect(x: 14, y: 10, width: 70, height: 30)
         copyButton.title = "复制文字"
         copyButton.target = self
@@ -332,10 +350,31 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         window = nil
         finishing = false
         editor.string = ""
+        recovery = nil
+        originalApplication = nil
     }
 
     @objc private func finish() {
         guard !finishing, let destination = target else { return }
+        if let recovery {
+            guard recovery == .refocus else { return }
+            // Only a user action can bind a rejected draft to a newly selected field.
+            // Do not use a new transaction after an unconfirmed final commit.
+            let text = editor.string
+            guard !text.isEmpty else { return }
+            if let viewer = destination.viewer { viewer.app.activate(options: []) }
+            let transaction = DictationDelivery(host: destination.name)
+            let readiness = transaction?.begin()
+            guard let transaction, let originalApplication, readiness == "ready:" + originalApplication else {
+                fallback(.refocus, message: readiness == nil ? "目标 Mac 未响应。可再按 OK 重试。" : "请点回原应用的输入框，再按 OK。")
+                return
+            }
+            self.recovery = nil
+            delivery = transaction
+            finishing = true
+            restore(destination, text, generation)
+            return
+        }
         if needsDictationStart || awaitingMicrophone { stopWhenReady = true; return }
         finishing = true
         let session = generation
@@ -397,7 +436,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
             if self.discardResult { self.window?.close(); return }
             if !viewer.matchesFocus() {
                 if attempts > 0 { self.checkFocus(viewer, text, session, attempts: attempts - 1) }
-                else { self.fallback() }
+                else { self.fallback(.refocus, message: "请在原共享窗口选择输入框，再按 OK。") }
                 return
             }
             self.deliver(text, to: viewer.name, session: session)
@@ -405,7 +444,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     }
 
     private func deliver(_ text: String, to name: String, session: Int) {
-        guard let delivery = self.delivery else { self.fallback(); return }
+        guard let delivery = self.delivery else { return }
         // Never re-send an unconfirmed commit from the UI. Its first copy
         // may already have inserted the text even when the reply was lost.
         self.delivery = nil
@@ -417,14 +456,18 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
                 if ["inserted", "paste-posted"].contains(result) {
                     self.window?.close()
                 } else {
-                    self.fallback()
-                    self.hint.stringValue = "远端未确认插入（" + result + "），可复制本地文字。"
+                    if ["focus-changed", "clipboard-only", "transfer", "expired", "clipboard-error"].contains(result) {
+                        self.fallback(.refocus, message: "文字已保留。在 " + name + " 点回原应用的输入框，再按 OK。")
+                    } else {
+                        self.fallback(.copyOnly, message: "未确认插入（" + result + "）。请先查看目标，再决定是否复制。")
+                    }
                 }
             }
         }
     }
 
-    private func fallback() {
+    private func fallback(_ state: DraftRecovery, message: String) {
+        recovery = state
         // Keep the draft if the original session disconnected or lost control.
         if let panel = window, let scroll = editor.enclosingScrollView, scroll.alphaValue == 0 {
             panel.setContentSize(NSSize(width: 465, height: 190))
@@ -433,7 +476,9 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
             hint.frame = NSRect(x: 16, y: 153, width: 433, height: 26)
         }
         copyButton.isHidden = false
-        hint.stringValue = "请重新选中原输入框，或从这里复制文字。"
+        pasteButton.isHidden = state == .copyOnly
+        cancelButton.isHidden = false
+        hint.stringValue = message
         finishing = false
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

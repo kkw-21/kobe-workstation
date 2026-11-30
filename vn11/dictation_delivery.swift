@@ -26,7 +26,7 @@ struct DictationDelivery {
         sender = PeerSender(config: config)
     }
 
-    func begin() -> String? { sender.request(type: "dictation", body: "begin:" + id, attempts: 2) }
+    func begin() -> String? { sender.request(type: "dictation", body: "begin:" + id, attempts: 3) }
 
     func send(_ text: String) -> String {
         let data = Data(text.utf8)
