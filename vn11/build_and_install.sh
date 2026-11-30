@@ -23,7 +23,7 @@ fi
 # compiled together with the shared peer link.
 /bin/mkdir -p .build
 /bin/cp vn11_bridge.swift .build/main.swift
-/usr/bin/swiftc .build/main.swift ../shared/peer_link.swift ../shared/actions.swift ../shared/accessory_profile.swift ../shared/accessory_router.swift -o "$runtime_binary"
+/usr/bin/swiftc .build/main.swift ../shared/peer_link.swift ../shared/actions.swift ../shared/accessory_profile.swift ../shared/accessory_router.swift remote_dictation.swift -o "$runtime_binary"
 /usr/bin/swiftc VN11BridgeMenu.swift -o VN11BridgeMenu
 /usr/bin/swiftc vn11_connect.swift -o VN11Connect
 /usr/bin/codesign --force --sign "$codesign_identity" --identifier com.kobe.vn11-bridge-runtime "$script_dir/$runtime_binary"

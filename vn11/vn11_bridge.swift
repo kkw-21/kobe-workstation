@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import CoreFoundation
 import Darwin
@@ -561,6 +562,8 @@ func performLocal(_ action: RemoteAction) {
 }
 
 func dispatch(_ action: RemoteAction) {
+    if action == .ok, peerConfig.role == "sender", configuredAction(.ok) == nil,
+       RemoteDictation.shared.handleOK() { return }
     if AccessoryRouter.shared.forward(action.rawValue) {
         logAction("VN11", "\(action.rawValue) -> handled by the other Mac")
         return
@@ -1097,6 +1100,6 @@ let keepAliveTimer = CFRunLoopTimerCreate(
 )
 CFRunLoopAddTimer(CFRunLoopGetCurrent(), keepAliveTimer, CFRunLoopMode.defaultMode)
 
-while true {
-    CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 3600, false)
-}
+let application = NSApplication.shared
+application.setActivationPolicy(.accessory)
+application.run()
