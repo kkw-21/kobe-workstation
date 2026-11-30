@@ -77,11 +77,30 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     private var finishing = false
     private var generation = 0
     private var needsDictationStart = false
+    private var recording = false
+    private var discardResult = false
+
+    // ChatGPT can insert its transcript using Cmd-V. A bare AppKit agent
+    // needs a real Edit menu for standard text-view keyboard equivalents.
+    private func installEditMenu() {
+        let menu = NSApp.mainMenu ?? NSMenu()
+        if menu.items.contains(where: { $0.submenu?.items.contains(where: { $0.action == #selector(NSText.paste(_:)) }) == true }) { return }
+        let edit = NSMenu(title: "Edit")
+        for (title, action, key) in [("Cut", #selector(NSText.cut(_:)), "x"),
+                                     ("Copy", #selector(NSText.copy(_:)), "c"),
+                                     ("Paste", #selector(NSText.paste(_:)), "v"),
+                                     ("Select All", #selector(NSText.selectAll(_:)), "a")] {
+            edit.addItem(withTitle: title, action: action, keyEquivalent: key)
+        }
+        if menu.items.isEmpty { menu.addItem(withTitle: "VN11", action: nil, keyEquivalent: "").submenu = NSMenu() }
+        menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+        NSApp.mainMenu = menu
+    }
 
     // Called on the HID run loop. Pin the viewer at the first physical OK.
     func handleOK() -> Bool {
         if target != nil {
-            if window?.isKeyWindow == true { finish() }
+            if window?.isKeyWindow == true || recording { finish() }
             else if !finishing {
                 NSApp.activate(ignoringOtherApps: true)
                 window?.makeKeyAndOrderFront(nil)
@@ -94,6 +113,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     }
 
     private func present(_ viewer: Viewer) {
+        installEditMenu()
         target = viewer
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 465, height: 190),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -101,7 +121,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.delegate = self
-        panel.title = "MacBook 听写 → " + viewer.name
+        panel.title = "ChatGPT 听写 → " + viewer.name
         let scroll = NSScrollView(frame: NSRect(x: 16, y: 50, width: 433, height: 96))
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
@@ -113,7 +133,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         editor.string = ""
         scroll.documentView = editor
         hint.frame = NSRect(x: 16, y: 153, width: 433, height: 26)
-        hint.stringValue = "对着 MacBook 说话，再按一次 VN11 OK 即可粘贴。"
+        hint.stringValue = "正在准备 M3 上的 ChatGPT 听写…"
         let paste = NSButton(title: "粘贴到 " + viewer.name, target: self, action: #selector(finish))
         paste.sizeToFit()
         paste.setFrameOrigin(NSPoint(x: 449 - paste.frame.width, y: 10))
@@ -149,9 +169,16 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             guard session == self.generation, panel.isKeyWindow, self.needsDictationStart, !self.finishing else { return }
             self.needsDictationStart = false
-            if !NSApp.sendAction(NSSelectorFromString("startDictation:"), to: NSApp, from: self.editor) {
-                self.hint.stringValue = "请用 Mac 听写快捷键开始，或在下方输入文字。"
+            guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").isEmpty ||
+                  !NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.chat").isEmpty else {
+                self.hint.stringValue = "请在 MacBook 打开 ChatGPT，再重新开始。"
+                return
             }
+            panel.makeFirstResponder(self.editor)
+            tapRightControl()
+            self.recording = true
+            self.hint.stringValue = "对着 MacBook 说话，再按 OK 结束 ChatGPT 听写。"
+            peerLog("ChatGPT single-tap start requested for " + (self.target?.name ?? "viewer"))
         }
     }
 
@@ -161,10 +188,22 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         if board.setString(editor.string, forType: .string) { closePanel() }
     }
 
-    @objc private func closePanel() { window?.close() }
+    @objc private func closePanel() {
+        if recording || finishing {
+            discardResult = true
+            if recording { finish() }
+            hint.stringValue = "已取消，等待 ChatGPT 结束本次听写。"
+        } else { window?.close() }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard !recording && !finishing else { closePanel(); return false }
+        return true
+    }
 
     func windowWillClose(_ notification: Notification) {
-        _ = NSApp.sendAction(NSSelectorFromString("stopDictation:"), to: NSApp, from: editor)
+        recording = false
+        discardResult = false
         generation += 1
         target = nil
         window = nil
@@ -176,8 +215,15 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         guard !finishing, let viewer = target else { return }
         finishing = true
         let session = generation
-        _ = NSApp.sendAction(NSSelectorFromString("stopDictation:"), to: NSApp, from: editor)
-        // Let the input method commit its final marked text before copying.
+        needsDictationStart = false
+        if recording {
+            recording = false
+            tapRightControl()
+            peerLog("ChatGPT single-tap finish requested for " + viewer.name)
+        }
+        hint.stringValue = "正在等 ChatGPT 把转写文字填进本地输入框…"
+        // ChatGPT can return the final transcript asynchronously after the
+        // second tap. Only accept text delivered into this session's own editor.
         settle(viewer, session, previous: editor.string, stable: 0, attempts: 0)
     }
 
@@ -187,12 +233,20 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
             let text = self.editor.string
             let quiet = !self.editor.hasMarkedText() && previous == text ? stable + 1 : 0
             if quiet >= 3 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                guard self.window?.isKeyWindow == true else { self.finishing = false; return }
+                if self.discardResult { self.window?.close(); return }
+                guard self.window?.isKeyWindow == true else {
+                    self.finishing = false
+                    self.hint.stringValue = "转写已就绪，按 OK 粘贴。"
+                    return
+                }
+                peerLog("ChatGPT transcript received for " + viewer.name)
                 self.restore(viewer, text, session)
-            } else if attempts < 18 {
+            } else if attempts < 400 {
                 self.settle(viewer, session, previous: text, stable: quiet, attempts: attempts + 1)
             } else {
-                self.hint.stringValue = "请确认听写文字后再按 OK，或点取消。"
+                if self.discardResult { self.window?.close(); return }
+                peerLog("ChatGPT returned no text to the local editor before timeout")
+                self.hint.stringValue = "未收到转写。请确认 ChatGPT 的单击键是右 Control。"
                 self.finishing = false
             }
         }
@@ -209,6 +263,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     private func checkFocus(_ viewer: Viewer, _ text: String, _ session: Int, attempts: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
             guard self.generation == session else { return }
+            if self.discardResult { self.window?.close(); return }
             if !viewer.matchesFocus() {
                 if attempts > 0 { self.checkFocus(viewer, text, session, attempts: attempts - 1) }
                 else { self.fallback() }
@@ -220,6 +275,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
             let change = board.changeCount
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
                 guard self.generation == session else { return }
+                if self.discardResult { self.window?.close(); return }
                 guard viewer.matchesFocus(), board.changeCount == change,
                       CGPreflightPostEventAccess(),
                       let commandDown = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: true),
@@ -237,7 +293,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
                 up.post(tap: .cghidEventTap)
                 commandUp.post(tap: .cghidEventTap)
                 peerLog("dictation paste requested for " + viewer.name)
-                self.closePanel()
+                self.window?.close()
             }
         }
     }
