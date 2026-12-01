@@ -8,6 +8,23 @@ Select a Mac, choose a task, and click Run. The selected task is sent once with 
 
 The local window preview uses ScreenCaptureKit only when the user opens the picker. Select a window and click Capture. Screen recording consent belongs to the user and is required per device. For a remote desktop, Screen Sharing opens the selected Mac in Apple’s client. Wrap tasks use the project’s test/build scripts and require its dependencies; the folder button sets that Mac’s project path.
 
+## Recover input after a Console upgrade
+
+Quit any running copy of Workstation Console and open the current installation in Applications. On the affected Mac, open **输入设备 → 安装或更新本机外设服务**. The installer copies the signed mouse and VN11 helpers from the open app, preserves existing button mappings, and starts or restarts both login agents. Reopening the Console window alone leaves those agents running independently.
+
+For a per-user installation, run these read-only checks in Terminal. Each comparison prints a confirmation when the installed helper matches the app bundle.
+
+```sh
+helpers="$HOME/Applications/Workstation Console.app/Contents/Helpers"
+support="$HOME/Library/Application Support"
+cmp "$helpers/MouseBridge" "$support/KobeWorkstation/MouseBridge" && echo "MouseBridge matches"
+cmp "$helpers/VN11BridgeRuntime" "$support/VN11Bridge/VN11BridgeRuntime" && echo "VN11BridgeRuntime matches"
+launchctl print "gui/$(id -u)/com.kobe.workstation.mouse" | grep 'state = running'
+launchctl print "gui/$(id -u)/com.kobe.vn11-bridge" | grep 'state = running'
+```
+
+On Starbase, move the pointer into a blank text field, click, and type a character to check Universal Control. Press a mapped mouse button and the VN11 OK button separately and verify their configured actions in the intended app. If either action fails, compare the press time with `mouse.log` beside MouseBridge or `vn11_bridge.launchd.log` beside VN11BridgeRuntime. A receiver log entry confirms arrival on Starbase. The visible action confirms delivery to the target app.
+
 ## Integrated Dashboard on Max (0.2.0)
 
 The native sidebar opens the existing local Dashboard inside a persistent WebKit view at 127.0.0.1:4317. Overview, daily tasks, display layout, per-device desktops and e-ink use the M3 Dashboard data. The desktop report uses the existing Swift refresh-desks collector on Max and the authenticated peer bridge to Echo. Viewing, hovering, focusing, switching a Space and refreshing metadata never request a desktop image. The Preview button issues an explicit request for the current Space. Machines with only the remote task runner show their logs and a separate waiting state for desktop telemetry.
