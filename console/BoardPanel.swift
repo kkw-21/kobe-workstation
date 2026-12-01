@@ -43,6 +43,11 @@ struct BoardPanel: View {
     }
 }
 
+private final class FocusWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
 private struct EmbeddedBoard: NSViewRepresentable {
     let panel: String
     let device: Device?
@@ -50,6 +55,9 @@ private struct EmbeddedBoard: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(failure:$failure) }
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        if panel == "layout" || panel == "focus" {
+            configuration.userContentController.add(context.coordinator, name:"displayFocus")
+        }
         configuration.websiteDataStore = .default()
         let values = ["panel":panel,"device":device?.rawValue ?? ""]
         let json = String(decoding:(try? JSONEncoder().encode(values)) ?? Data("{}".utf8),as:UTF8.self)
@@ -65,9 +73,34 @@ private struct EmbeddedBoard: NSViewRepresentable {
     }
     func updateNSView(_ web: WKWebView, context: Context) {}
     static func dismantleNSView(_ web: WKWebView,coordinator:Coordinator) {
+        web.configuration.userContentController.removeScriptMessageHandler(forName:"displayFocus")
+        coordinator.focusWindow?.close()
         web.navigationDelegate=nil; web.uiDelegate=nil; web.stopLoading()
     }
-    @MainActor final class Coordinator: NSObject,WKNavigationDelegate,WKUIDelegate {
+    @MainActor final class Coordinator: NSObject,WKNavigationDelegate,WKUIDelegate,WKScriptMessageHandler,NSWindowDelegate {
+        var focusWindow: NSWindow?
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            let origin = message.frameInfo.securityOrigin
+            guard message.frameInfo.isMainFrame, origin.protocol == "http", origin.host == "127.0.0.1", origin.port == 4317,
+                  let owner = message.webView?.window, let action = message.body as? String else { return }
+            if action == "exit", owner is FocusWindow { owner.close(); return }
+            guard action == "enter", !(owner is FocusWindow) else { return }
+            if let focusWindow { focusWindow.makeKeyAndOrderFront(nil); return }
+            guard let screen = NSScreen.screens.first(where:{ screen in
+                guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+                return CGDisplayIsBuiltin(number.uint32Value) != 0
+            }) ?? owner.screen else { return }
+            let window = FocusWindow(contentRect:screen.frame,styleMask:.borderless,backing:.buffered,defer:false)
+            window.title = "Workstation · 屏幕总览"
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.level = .mainMenu + 1
+            window.contentView = NSHostingView(rootView:BoardPanel(panel:"focus").ignoresSafeArea())
+            window.setFrame(screen.frame,display:true)
+            focusWindow = window
+            window.makeKeyAndOrderFront(nil)
+        }
+        func windowWillClose(_ notification: Notification) { focusWindow = nil }
         @Binding var failure: String?
         var loginFlow = false
         init(failure:Binding<String?>) { _failure=failure }

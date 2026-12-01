@@ -17,7 +17,8 @@ echo "==> Building"
 /bin/mkdir -p .build/menu
 /bin/cp menu/workstation_menu.swift .build/menu/main.swift
 /usr/bin/clang -fobjc-arc -c menu/move_window.m -o .build/menu/move_window.o
-/usr/bin/swiftc .build/menu/move_window.o .build/menu/main.swift menu/desk.swift menu/usage.swift menu/space_control.swift menu/live_desktop.swift shared/live_viewer_policy.swift shared/peer_link.swift -o ".build/$binary"
+/usr/bin/clang -fobjc-arc -c menu/claude_draft.m -o .build/menu/claude_draft.o
+/usr/bin/swiftc .build/menu/claude_draft.o .build/menu/move_window.o .build/menu/main.swift menu/desk.swift menu/usage.swift menu/space_control.swift menu/live_desktop.swift shared/live_viewer_policy.swift shared/peer_link.swift -o ".build/$binary"
 
 echo "==> Installing $app_dir"
 /bin/mkdir -p "$app_dir/Contents/MacOS"

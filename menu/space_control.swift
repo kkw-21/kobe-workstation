@@ -44,21 +44,48 @@ private func flickSpace(direction: Int, at point: CGPoint) -> Bool {
     return true
 }
 
+@_silgen_name("CGSManagedDisplayIsAnimating") private func displayIsAnimating(_ cid:Int32,_ display:CFString) -> Bool
+
 private func quickSelect(_ display: String, _ screen: CGDirectDisplayID, _ space: String) -> Bool {
-    let spaces = liveSpaces(display)
-    guard let current = spaces.firstIndex(where: { $0["current"] as? Bool == true }),
-          let destination = spaces.firstIndex(where: { $0["uuid"] as? String == space }),
-          abs(destination-current) == 1 else { return false }
     let bounds = CGDisplayBounds(screen)
-    // A Dock swipe is routed by the physical pointer. Other displays use
-    // the display-specific accessibility action below.
-    guard let point = CGEvent(source:nil)?.location, bounds.contains(point) else { return false }
-    guard flickSpace(direction:destination-current, at:point) else { return false }
-    for _ in 0..<40 {
-        Thread.sleep(forTimeInterval:0.012)
-        if liveSpaces(display).contains(where:{ $0["current"] as? Bool == true && $0["uuid"] as? String == space }) { return true }
+    guard let original = CGEvent(source:nil)?.location else { return false }
+    let moved = !bounds.contains(original)
+    let point = moved ? CGPoint(x:bounds.midX,y:bounds.midY) : original
+    if moved && CGWarpMouseCursorPosition(point) != .success { return false }
+    defer {
+        if moved, CGEvent(source:nil)?.location == point { CGWarpMouseCursorPosition(original) }
     }
-    return false
+    let spaces = liveSpaces(display)
+    guard var index = spaces.firstIndex(where: { $0["current"] as? Bool == true }),
+          let destination = spaces.firstIndex(where: { $0["uuid"] as? String == space }) else { return false }
+    let step = destination > index ? 1 : -1
+    while index != destination {
+        let deadline = ProcessInfo.processInfo.systemUptime + 1
+        while displayIsAnimating(boardConnection(), display as CFString) {
+            if ProcessInfo.processInfo.systemUptime >= deadline { return false }
+            Thread.sleep(forTimeInterval:0.012)
+        }
+        guard let cursor = CGEvent(source:nil)?.location, bounds.contains(cursor),
+              flickSpace(direction:step, at:cursor) else { return false }
+        index += step
+        let expected = spaces[index]["uuid"] as? String
+        // WindowServer reports the destination before the Dock finishes the
+        // swipe. Keep the gesture on this display until the transition settles.
+        let arrivalDeadline = ProcessInfo.processInfo.systemUptime + 1.5
+        var stableSince:TimeInterval?
+        repeat {
+            Thread.sleep(forTimeInterval:0.018)
+            let now = ProcessInfo.processInfo.systemUptime
+            let current = liveSpaces(display).first { $0["current"] as? Bool == true }
+            if current?["uuid"] as? String == expected && !displayIsAnimating(boardConnection(),display as CFString) {
+                let start = stableSince ?? now
+                if now - start >= 0.18 { break }
+                stableSince = start
+            } else { stableSince = nil }
+            if now >= arrivalDeadline { return false }
+        } while true
+    }
+    return true
 }
 
 private func displayNumber(_ display:String) -> CGDirectDisplayID? {
@@ -103,7 +130,46 @@ private func focusDesktop(_ display:String, _ screen:CGDirectDisplayID, _ target
 
 // Called on the AppKit thread. Verify both the physical display and the Space identity
 // again after Mission Control opens: a Space may move while the animation runs.
-func selectDesktop(_ display: String, _ space: String) -> String {
+private func shortcutSelect(_ display:String, _ space:String) -> Bool {
+    guard NSScreen.screens.count == 1 else { return false }
+    let shortcuts=UserDefaults.standard.persistentDomain(forName:"com.apple.symbolichotkeys")?["AppleSymbolicHotKeys"] as? [String:Any]
+    let initial = liveSpaces(display)
+    guard let from = initial.firstIndex(where: { $0["current"] as? Bool == true }),
+          let to = initial.firstIndex(where: { $0["uuid"] as? String == space }) else { return false }
+    let direction = to > from ? 1 : -1
+    let hotkey = shortcuts?[direction > 0 ? "81" : "79"] as? [String:Any]
+    if hotkey?["enabled"] as? Bool == false { return false }
+    if let value = hotkey?["value"] as? [String:Any], let parameters = value["parameters"] as? [Int],
+       parameters.count == 3,
+       (parameters[1] != (direction > 0 ? 124 : 123) || parameters[2] != 262144) { return false }
+    var index = from
+    while index != to {
+        index += direction
+        guard let expected = initial[index]["uuid"] as? String else { return false }
+        let waitUntil = ProcessInfo.processInfo.systemUptime + 0.7
+        while displayIsAnimating(boardConnection(), display as CFString) {
+            if ProcessInfo.processInfo.systemUptime >= waitUntil { return false }
+            Thread.sleep(forTimeInterval:0.025)
+        }
+        let key = Process()
+        key.executableURL = URL(fileURLWithPath:"/usr/bin/osascript")
+        key.arguments = ["-e", "tell application \"System Events\" to key code "+(direction > 0 ? "124" : "123")+" using control down"]
+        key.standardOutput = FileHandle.nullDevice
+        key.standardError = FileHandle.nullDevice
+        do { try key.run(); key.waitUntilExit() } catch { return false }
+        guard key.terminationStatus == 0 else { return false }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.85
+        while !liveSpaces(display).contains(where: { $0["uuid"] as? String == expected && $0["current"] as? Bool == true }) {
+            if ProcessInfo.processInfo.systemUptime >= deadline { return false }
+            Thread.sleep(forTimeInterval:0.025)
+        }
+    }
+    return true
+}
+
+// Called on the AppKit thread. Verify both the physical display and the Space identity
+// again after Mission Control opens: a Space may move while the animation runs.
+func selectDesktop(_ display: String, _ space: String, preferSystemShortcut: Bool = false) -> String {
     let initial = liveSpaces(display)
     guard let target = initial.first(where: { $0["uuid"] as? String == space }) else { return "missing" }
     if target["current"] as? Bool == true { return "ok" }
@@ -118,10 +184,11 @@ func selectDesktop(_ display: String, _ space: String) -> String {
     let screen = displayNumber(display)
     guard let screen else { return "missing" }
     let opened = !overviewOpen(dock)
-    if opened, target["fullscreen"] as? Bool == false, focusDesktop(display,screen,target) { return "ok" }
+    if opened && preferSystemShortcut && ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27, shortcutSelect(display,space) { return "ok" }
     let version = ProcessInfo.processInfo.operatingSystemVersion
     if opened && version.majorVersion == 26 && version.minorVersion >= 6,
        quickSelect(display, screen, space) { return "requested" }
+    if opened && !preferSystemShortcut, target["fullscreen"] as? Bool == false, focusDesktop(display,screen,target) { return "ok" }
     if opened {
         let app = Process()
         app.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -148,8 +215,8 @@ private func readPeer() -> [String: Any]? {
     return (try? JSONSerialization.jsonObject(with:data)) as? [String: Any]
 }
 
-func switchFromBoard(_ side: String, _ machine: String, _ display: String, _ space: String) -> [String: Any] {
-    if space == "create" || space.contains("/") {
+func switchFromBoard(_ side: String, _ machine: String, _ display: String, _ space: String, preferSystemShortcut: Bool = false) -> [String: Any] {
+    if space == "create" || space == "empty-desktop" || space.contains("/") {
         return boardAction(side, machine, display, space)
     }
     let remote = side == "peer"
@@ -168,7 +235,7 @@ func switchFromBoard(_ side: String, _ machine: String, _ display: String, _ spa
             // menus are excluded by the capability check above.
             guard PeerSender.shared.request(type:"stat", body:"select-space:\(display):\(space)", attempts:3) != nil else { return ["error":"offline"] }
             if !access { return ["error":"accessibility"] }
-        } else { status = selectDesktop(display, space) }
+        } else { status = selectDesktop(display, space, preferSystemShortcut:preferSystemShortcut) }
     }
     guard ["ok","requested"].contains(status) else { return ["error":status] }
     for _ in 0..<24 {
@@ -453,6 +520,254 @@ private func desktopSnapshot(_ display:String,_ screen:CGDirectDisplayID,_ space
     return matches() ? result : "inactive"
 }
 
+private func returnDesktop(_ spaces:[[String:Any]], leaving uuid:String) -> String? {
+    let ordinary = spaces.compactMap { row -> String? in
+        guard row["fullscreen"] as? Bool == false else { return nil }
+        return row["uuid"] as? String
+    }
+    guard ordinary.count > 1, let index = ordinary.firstIndex(of:uuid) else { return nil }
+    return ordinary[index == 0 ? 1 : index - 1]
+}
+
+// Remove exactly the requested thumbnail, then confirm the chosen desktop is current.
+private func closeAndReturn(_ display:String,_ screen:CGDirectDisplayID,_ uuid:String) -> String {
+    let initial = liveSpaces(display)
+    guard initial.contains(where:{ $0["uuid"] as? String == uuid }) else { return "missing" }
+    guard let destination = returnDesktop(initial,leaving:uuid) else { return "protected-space" }
+    guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first?.processIdentifier else { return "dock" }
+    let dock = AXUIElementCreateApplication(pid)
+    let opened = !overviewOpen(dock)
+    // Leave the desktop before removing it so the Dock need not restore the
+    // frontmost app from that desktop while the overview is closing.
+    if opened && !initial.contains(where:{ $0["uuid"] as? String == destination && $0["current"] as? Bool == true }) {
+        _ = quickSelect(display,screen,destination)
+    }
+    if opened {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath:"/usr/bin/open")
+        task.arguments = ["-a","/System/Applications/Mission Control.app"]
+        do { try task.run(); task.waitUntilExit() } catch { return "dock" }
+    }
+
+    func requestRemoval() -> String {
+        for _ in 0..<38 {
+            let live = liveSpaces(display)
+            guard let index = live.firstIndex(where:{ $0["uuid"] as? String == uuid }) else { return "missing" }
+            guard returnDesktop(live,leaving:uuid) != nil else { return "protected-space" }
+            if let section = overviewSection(dock,screen), let bar = child(section,"mc.spaces"),
+               let list = child(bar,"mc.spaces.list") {
+                let tiles = children(list)
+                if tiles.count == live.count {
+                    let tile = tiles[index]
+                    var actions:CFArray?
+                    AXUIElementCopyActionNames(tile,&actions)
+                    if let remove = (actions as? [String])?.first(where:{ $0.contains("RemoveDesktop") }),
+                       liveSpaces(display).compactMap({ $0["uuid"] as? String }) == live.compactMap({ $0["uuid"] as? String }) {
+                        let result = AXUIElementPerformAction(tile,remove as CFString)
+                        // An IPC timeout can follow a successful press. Read back state; never press twice.
+                        return result == .success || result == .cannotComplete ? "requested" : "close-failed"
+                    }
+                }
+            }
+            Thread.sleep(forTimeInterval:0.05)
+        }
+        return "close-failed"
+    }
+
+    let result = requestRemoval()
+    // The Dock can defer committing removal until it leaves the overview.
+    // Escape dismisses an open overview; a second toggle can open it again.
+    if opened || result == "requested" {
+        // Removing the active Space can temporarily consume Escape during a Dock animation.
+        for _ in 0..<3 {
+            guard overviewOpen(dock) else { break }
+            for pressed in [true,false] {
+                let escape = CGEvent(keyboardEventSource:nil,virtualKey:53,keyDown:pressed)
+                escape?.flags = []
+                escape?.post(tap:.cghidEventTap)
+            }
+            for _ in 0..<12 {
+                Thread.sleep(forTimeInterval:0.04)
+                if !overviewOpen(dock) { break }
+            }
+        }
+    }
+    guard result == "requested" else { return result }
+
+    func settled(_ check:() -> Bool, within seconds:TimeInterval) -> Bool {
+        let end = ProcessInfo.processInfo.systemUptime + seconds
+        var since:TimeInterval?
+        while ProcessInfo.processInfo.systemUptime < end {
+            let now = ProcessInfo.processInfo.systemUptime
+            if !overviewOpen(dock), !displayIsAnimating(boardConnection(),display as CFString), check() {
+                if now - (since ?? now) >= 0.38 { return true }
+                if since == nil { since = now }
+            } else { since = nil }
+            Thread.sleep(forTimeInterval:0.035)
+        }
+        return false
+    }
+    func removed() -> Bool {
+        let live = liveSpaces(display)
+        return !live.isEmpty && !live.contains { $0["uuid"] as? String == uuid }
+    }
+    guard settled(removed,within:3) else { return removed() ? "closed-unconfirmed" : "close-failed" }
+    let ordinary = liveSpaces(display).filter { $0["fullscreen"] as? Bool == false }
+    guard let landing = (ordinary.first(where:{ $0["uuid"] as? String == destination }) ?? ordinary.first)?["uuid"] as? String else { return "closed-unconfirmed" }
+    func atDestination() -> Bool { liveSpaces(display).contains { $0["uuid"] as? String == landing && $0["current"] as? Bool == true } }
+    for _ in 0..<2 {
+        if !atDestination() {
+            let status = selectDesktop(display,landing)
+            guard ["ok","requested"].contains(status) else { continue }
+        }
+        if settled(atDestination,within:1.2) { return "selected:" + landing }
+    }
+    return "closed-unconfirmed"
+}
+
+// Use the full window inventory: the windows of an inactive desktop are offscreen.
+private func occupiedDesktops() -> Set<NSNumber>? {
+    guard let windows = CGWindowListCopyWindowInfo([.optionAll,.excludeDesktopElements],0) as? [[String:Any]] else { return nil }
+    let ids = windows.compactMap { row -> NSNumber? in
+        guard row[kCGWindowLayer as String] as? Int == 0,
+              let rect = row[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation:rect), frame.width > 1, frame.height > 1 else { return nil }
+        return row[kCGWindowNumber as String] as? NSNumber
+    }
+    if ids.isEmpty { return [] }
+    guard let spaces = windowSpaces(boardConnection(),7,ids as CFArray) as? [NSNumber] else { return nil }
+    return Set(spaces)
+}
+
+private func openEmptyDesktop(_ display:String,_ screen:CGDirectDisplayID) -> String {
+    guard let occupied = occupiedDesktops() else { return "desktop-inventory" }
+    let spaces = liveSpaces(display)
+    guard let current = spaces.firstIndex(where:{ $0["current"] as? Bool == true }) else { return "missing" }
+    let empty = spaces.indices.filter { index in
+        guard spaces[index]["fullscreen"] as? Bool == false, let id = spaces[index]["managedID"] as? NSNumber,
+              id.uint64Value > 0 else { return false }
+        return !occupied.contains(id)
+    }
+    let other = empty.filter { $0 != current }.min { abs($0-current) < abs($1-current) }
+    guard let index = other ?? empty.first, let uuid = spaces[index]["uuid"] as? String else { return "no-empty-desktop" }
+    if index != current {
+        guard AXIsProcessTrusted() else { return "accessibility" }
+        let status = selectDesktop(display,uuid,preferSystemShortcut:true)
+        guard ["ok","requested"].contains(status), liveSpaces(display).contains(where:{ $0["uuid"] as? String == uuid && $0["current"] as? Bool == true }) else { return "unconfirmed" }
+        guard let now = occupiedDesktops() else { return "desktop-inventory" }
+        if let id = spaces[index]["managedID"] as? NSNumber, now.contains(id) { return "desktop-became-busy" }
+    }
+    return "selected:" + uuid
+}
+
+@_silgen_name("boardOpenClaudeDraft")
+private func openClaudeDraft(_ pid:pid_t, _ space:UInt64, _ display:CGDirectDisplayID,
+                             _ item:AXUIElement, _ accessibleWindows:CFArray, _ draftTitles:CFArray) -> Int64
+
+private func openClaudeCode(_ display:String, _ screen:CGDirectDisplayID, _ space:String) -> String {
+    let bundle = "com.anthropic.claudefordesktop"
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else { return "not-installed" }
+    guard let target = liveSpaces(display).first(where:{ $0["uuid"] as? String == space }),
+          let managed = target["managedID"] as? NSNumber, managed.uint64Value > 0 else { return "missing" }
+    guard target["fullscreen"] as? Bool == false else { return "fullscreen" }
+    func current() -> Bool { liveSpaces(display).contains { $0["current"] as? Bool == true && $0["uuid"] as? String == space } }
+    func wait(_ seconds:TimeInterval, _ check:() -> Bool) -> Bool {
+        let end = ProcessInfo.processInfo.systemUptime + seconds
+        while !check() {
+            if ProcessInfo.processInfo.systemUptime >= end { return false }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.04))
+        }
+        return true
+    }
+    let selected = selectDesktop(display,space)
+    guard ["ok","requested"].contains(selected) else { return selected }
+    guard wait(2,current) else { return "unconfirmed" }
+
+    let bounds = CGDisplayBounds(screen)
+    func belongs(_ id:CGWindowID) -> Bool {
+        (windowSpaces(boardConnection(),7,[NSNumber(value:id)] as CFArray) as? [NSNumber]) == [managed]
+    }
+    func running() -> NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first }
+    if running() == nil {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        NSWorkspace.shared.openApplication(at:url,configuration:config)
+    }
+    guard wait(5,{ running()?.isFinishedLaunching == true }), let proc = running() else { return "app-command" }
+    let app = AXUIElementCreateApplication(proc.processIdentifier)
+    AXUIElementSetMessagingTimeout(app,1)
+    func menu(_ titles:[String]) -> AXUIElement? {
+        guard let bar = attribute(app,"AXMenuBar") else { return nil }
+        return children(unsafeDowncast(bar,to:AXUIElement.self)).flatMap(children).flatMap(children).first {
+            titles.contains(attribute($0,"AXTitle") as? String ?? "") && attribute($0,"AXEnabled") as? Bool == true
+        }
+    }
+    let newWindow = ["New Session in New Window","在新窗口中新建会话","在新窗口中创建新会话","在新視窗中新增工作階段"]
+    let newTab = ["New Session","新建会话","新会话","新增工作階段"]
+    let code = ["Code","代码","程式碼"]
+    func windows() -> [AXUIElement] {
+        (attribute(app,"AXWindows") as? [AXUIElement] ?? []).filter { attribute($0,"AXSubrole") as? String == "AXStandardWindow" }
+    }
+    func onTarget(_ window:AXUIElement) -> Bool {
+        // Electron's cached AXPosition can still describe the old monitor.
+        // The compositor owns both the actual displayed frame and Space membership.
+        guard let id = windowID(window), belongs(id),
+              let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow,id) as? [[String:Any]])?.first,
+              info[kCGWindowIsOnscreen as String] as? Bool == true,
+              let raw = info[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation:raw) else { return false }
+        return bounds.contains(CGPoint(x:frame.midX,y:frame.midY))
+    }
+    func focused(_ id:CGWindowID) -> Bool {
+        guard let win = attribute(app,"AXFocusedWindow") else { return false }
+        return windowID(unsafeDowncast(win,to:AXUIElement.self)) == id
+    }
+    // A popped-out session cannot host tabs. Claude's File > New Session
+    // always targets the main workspace, which has the Chat/Code mode picker.
+    func isWorkspace(_ window:AXUIElement) -> Bool {
+        var queue = [window], index = 0
+        while index < queue.count && index < 400 {
+            let element = queue[index]
+            index += 1
+            if attribute(element,"AXRole") as? String == "AXRadioButton",
+               code.contains(attribute(element,"AXTitle") as? String ?? "") { return true }
+            queue.append(contentsOf:children(element))
+        }
+        return false
+    }
+    guard wait(5,{ menu(newWindow) != nil || menu(code) != nil }) else { return "claude-code-command" }
+    if menu(newWindow) == nil {
+        guard let item = menu(code), AXUIElementPerformAction(item,kAXPressAction as CFString) == .success,
+              wait(3,{ menu(newWindow) != nil }) else { return "claude-code-command" }
+    }
+    if !current() {
+        let status = selectDesktop(display,space)
+        guard ["ok","requested"].contains(status), wait(2,current) else { return "unconfirmed" }
+    }
+    if let window = windows().first(where:{ onTarget($0) && isWorkspace($0) }), let id = windowID(window) {
+        proc.activate(options:[])
+        AXUIElementPerformAction(window,kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(window,kAXMainAttribute as CFString,kCFBooleanTrue)
+        AXUIElementSetAttributeValue(app,kAXFocusedWindowAttribute as CFString,window)
+        guard wait(1,{ current() && focused(id) && onTarget(window) }),
+              let item = menu(newTab), AXUIElementPerformAction(item,kAXPressAction as CFString) == .success else { return "claude-code-command" }
+        return current() && focused(id) ? "ok" : "placement"
+    }
+    guard let item = menu(newWindow), current() else { return "claude-code-command" }
+    let existing = (attribute(app,"AXWindows") as? [AXUIElement] ?? []).compactMap(windowID)
+    let result = openClaudeDraft(proc.processIdentifier,managed.uint64Value,screen,item,existing as CFArray,
+                                newTab.map { $0.lowercased() } as CFArray)
+    if result == -1 { return "unsupported" }
+    if result == -2 { return "claude-code-command" }
+    if result == -3 { return "recording" }
+    guard result > 0, let id = CGWindowID(exactly:result), current(),
+          wait(1,{ windows().contains { windowID($0) == id && onTarget($0) } }),
+          let window = windows().first(where:{ windowID($0) == id }) else { return "placement" }
+    proc.activate(options:[])
+    AXUIElementPerformAction(window,kAXRaiseAction as CFString)
+    return wait(0.7,{ focused(id) && current() && onTarget(window) }) ? "ok" : "placement"
+}
+
 private func runDesktopAction(_ display:String,_ action:String) -> String {
     guard let screen = displayNumber(display) else { return "missing" }
     let preview = action.split(separator:"/").map(String.init)
@@ -461,8 +776,11 @@ private func runDesktopAction(_ display:String,_ action:String) -> String {
         return "unsupported"
     }
     guard AXIsProcessTrusted() else { return "accessibility" }
+    if action == "empty-desktop" { return openEmptyDesktop(display,screen) }
     if action == "create" { return createDesktop(display,screen) }
     let parts = action.split(separator:"/").map(String.init)
+    if parts.count == 2, parts[0] == "close-and-return" { return closeAndReturn(display,screen,parts[1]) }
+    if parts.count == 2, parts[0] == "claude-code-tab" { return openClaudeCode(display,screen,parts[1]) }
     if parts.count == 2, parts[0] == "close" { return closeDesktop(display,screen,parts[1]) }
     guard parts.count == 2, ["claude","codex","youtube"].contains(parts[0]) else { return "invalid" }
     return openDesktopApp(parts[0],display,screen,parts[1])
@@ -527,12 +845,13 @@ private func boardAction(_ side:String,_ machine:String,_ display:String,_ actio
         }
     }
     if action.hasPrefix("snapshot"), status.hasPrefix("jpeg:") { return ["jpeg":String(status.dropFirst(5))] }
-    guard status == "ok" || status.hasPrefix("created:") else { return ["error":status] }
+    guard status == "ok" || status.hasPrefix("created:") || status.hasPrefix("selected:") else { return ["error":status] }
     for _ in 0..<24 {
         guard var reading = local ? deskRead() : readPeer() else { return ["error":"unconfirmed"] }
         if reading["overview"] as? Bool != true {
             reading.removeValue(forKey:"usage")
             reading["local"] = local
+            if status.hasPrefix("selected:") { return ["reading":reading,"selected":String(status.dropFirst("selected:".count))] }
             return ["reading":reading,"created":String(status.dropFirst("created:".count))]
         }
         Thread.sleep(forTimeInterval:0.12)

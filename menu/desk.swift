@@ -141,7 +141,7 @@ func deskRead(verifyWindows: Bool = true) -> [String: Any] {
         displays.append(display)
     }
     displays.sort { ($0["x"] as? Int ?? 0, $0["y"] as? Int ?? 0) < ($1["x"] as? Int ?? 0, $1["y"] as? Int ?? 0) }
-    return ["notchRelay":1, "overview": inOverview || (verifyWindows && deskOverviewVisible()), "snapshotVersion": 1, "desktopActions": 1, "spaceControl": AXIsProcessTrusted(), "machine": deskMachineName(), "rev": installedVersion(), "displays": displays]
+    return ["notchRelay":1, "overview": inOverview || (verifyWindows && deskOverviewVisible()), "snapshotVersion": 1, "desktopActions": 1, "emptyDesktop":1, "closeAndReturn":1, "claudeCodeTab":2, "spaceControl": AXIsProcessTrusted(), "machine": deskMachineName(), "rev": installedVersion(), "displays": displays]
 }
 
 private let deskLock = NSLock()
