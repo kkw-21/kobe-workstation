@@ -77,7 +77,7 @@ private func controlledViewer() -> String? {
     let windowTitle = attribute(window as! AXUIElement, "AXTitle") as? String
     let document = (attribute(window as! AXUIElement, "AXDocument") as? String).flatMap(URL.init(string:))
     let fileName = document?.isFileURL == true && document?.pathExtension == "vncloc" ? document?.deletingPathExtension().lastPathComponent : nil
-    return [title, windowTitle, fileName].compactMap { $0?.lowercased() }.first { ["starbase","starbase.local","marina","marina.local"].contains($0) }
+    return [title, windowTitle, fileName].compactMap { $0?.lowercased() }.first { ["starbase","starbase.local"].contains($0) }
 }
 
 final class AccessoryRouter {

@@ -1,13 +1,8 @@
 #!/bin/zsh
 # Open a normal macOS SSH login so the local dashboard can reuse that session.
 set -eu
-case "${1:-}" in
-  "") printf '1  Starbase (development)\n2  Marina (storage)\nChoose a machine [1]: '; read choice; choice=${choice:-1} ;;
-  *) choice=$1 ;;
-esac
-case "$choice" in
+case "${1:-Starbase}" in
   1|Starbase) host=Starbase.local; account=dev-m5; machine=starbase ;;
-  2|Marina) host=Marina.local; account=save-m5; machine=marina ;;
   *) echo 'Unknown machine'; exit 1 ;;
 esac
 socket_dir="$HOME/.ssh/workstation-sessions"

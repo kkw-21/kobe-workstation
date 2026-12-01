@@ -28,7 +28,7 @@ struct OverviewStrip: View {
     }
     var body: some View {
         HStack(spacing:8) {
-            ForEach([Device.max,.echo,.starbase,.marina]) { device in
+            ForEach([Device.max,.echo,.starbase]) { device in
                 Button { choose(device) } label:{
                     VStack(alignment:.leading,spacing:6) {
                         HStack(spacing:5) { Image(systemName:device.symbol); Text(device.rawValue).fontWeight(.semibold) }

@@ -3,7 +3,7 @@ import Foundation
 import SystemConfiguration
 
 enum Device: String, CaseIterable, Identifiable, Codable {
-    case other = "This Mac", max = "Max", starbase = "Starbase", marina = "Marina", echo = "Echo"
+    case other = "This Mac", max = "Max", starbase = "Starbase", echo = "Echo"
     var id: Self { self }
     var symbol: String { self == .max || self == .echo ? "laptopcomputer" : "macmini" }
     var role: String {
@@ -11,7 +11,6 @@ enum Device: String, CaseIterable, Identifiable, Codable {
         case .other: return "Local workstation"
         case .max: return "Control workstation"
         case .starbase: return "Development Mac"
-        case .marina: return "Storage Mac"
         case .echo: return "Companion Mac"
         }
     }
@@ -20,7 +19,6 @@ enum Device: String, CaseIterable, Identifiable, Codable {
         case .other: return nil
         case .max: return "Max-Echo-4.local"
         case .starbase: return "Starbase.local"
-        case .marina: return "Marina.local"
         case .echo: return "Echos-MacBook-Pro.local"
         }
     }
@@ -28,7 +26,6 @@ enum Device: String, CaseIterable, Identifiable, Codable {
         let name = (SCDynamicStoreCopyComputerName(nil,nil) as String? ?? "").lowercased()
         if name.hasPrefix("max") { return .max }
         if name.contains("starbase") { return .starbase }
-        if name.contains("marina") { return .marina }
         if name.contains("echo") { return .echo }
         return .other
     }()

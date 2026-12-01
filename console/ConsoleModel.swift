@@ -22,7 +22,7 @@ final class ConsoleModel: ObservableObject {
     init(service: Services) { self.service = service }
     var transport: Transport { device == Device.current ? .local : .board }
     var canRun: Bool {
-        device == Device.current || (Device.current == .max && (device == .starbase || device == .marina))
+        device == Device.current || (Device.current == .max && device == .starbase)
     }
 
     private func reset() -> UUID {

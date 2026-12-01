@@ -42,7 +42,7 @@ struct LiveSlot: Identifiable {
         automatic=UserDefaults.standard.object(forKey:"live.autoOpen") as? Bool ?? true
         controlStarbaseInViewer=UserDefaults.standard.bool(forKey:"live.starbase.viewerControl")
     }
-    static func supports(_ device:Device)->Bool { Device.current == .max && [.starbase,.marina].contains(device) }
+    static func supports(_ device:Device)->Bool { Device.current == .max && device == .starbase }
     private func key(_ d:Device)->String { "live.slot."+d.rawValue }
     private func stored(_ d:Device)->String? { UserDefaults.standard.string(forKey:key(d)) }
 
@@ -63,7 +63,7 @@ struct LiveSlot: Identifiable {
                     if list.contains(where:{$0.id==saved}) {choice=saved}
                     else {message="绑定的屏幕或桌面已离线。请重新选择。"; return}
                 } else if Set(list.map(\.display)).count==1 {
-                    let index=d == .starbase ? 1 : 2
+                    let index=1
                     if list.indices.contains(index) { bind(list[index].id) }
                 }
                 if choice.isEmpty {message="请选择 M3 外接显示器上的普通桌面。";return}
@@ -73,8 +73,6 @@ struct LiveSlot: Identifiable {
     }
     func bind(_ id:String) {
         guard let d=host,slots.contains(where:{$0.id==id}) else {return}
-        let other:Device=d == .starbase ? .marina : .starbase
-        guard id != stored(other) else {message="这个桌面已绑定到 "+other.rawValue;return}
         choice=id; UserDefaults.standard.set(id,forKey:key(d));message=""
     }
     private func available() async throws -> [LiveSlot] {
@@ -132,7 +130,7 @@ struct LiveSlot: Identifiable {
                 guard ticket==token else {return}
                 if prep.status=="closing" {throw ConsoleError("请在系统屏幕共享中确认结束上一台的观看会话，再次打开实时桌面。")}
                 if prep.status=="open" {
-                    guard let host=d.hostname,let policy=LiveViewerPolicy(mini:d.rawValue),let url=URL(string:"vnc://"+(d == .starbase ? "dev-m5@" : "save-m5@")+host+"?"+policy.connectionQuery),NSWorkspace.shared.open(url) else {
+                    guard let host=d.hostname,let policy=LiveViewerPolicy(mini:d.rawValue),let url=URL(string:"vnc://dev-m5@"+host+"?"+policy.connectionQuery),NSWorkspace.shared.open(url) else {
                         throw ConsoleError("无法打开系统屏幕共享。")
                     }
                 } else if prep.status != "existing" {throw ConsoleError("请更新本机 Workstation 窗口桥。")}
