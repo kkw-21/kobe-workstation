@@ -197,7 +197,10 @@ private final class StarbaseDraftPanel: NSObject, NSWindowDelegate {
         pasteButton.action = #selector(attempt)
         pasteButton.frame = NSRect(x: 354, y: 10, width: 84, height: 30)
         pasteButton.isHidden = true
-        for view in [hint, scroll, pasteButton] { window.contentView?.addSubview(view) }
+        let cancel = NSButton(title: "取消", target: self, action: #selector(cancelDraft))
+        cancel.frame = NSRect(x: 12, y: 10, width: 82, height: 30)
+        cancel.keyEquivalent = "\u{1b}"
+        for view in [hint, scroll, pasteButton, cancel] { window.contentView?.addSubview(view) }
         window.center()
     }
 
@@ -209,6 +212,7 @@ private final class StarbaseDraftPanel: NSObject, NSWindowDelegate {
         window.orderFrontRegardless()
     }
 
+    @objc private func cancelDraft() { window.close() }
     @objc private func attempt() { retry?() }
     func windowWillClose(_ notification: Notification) { dismiss?() }
 }
@@ -218,6 +222,41 @@ final class DictationReceiver {
     private var originalBundle: String?
     private var pendingReview = false
     private var reviewOnly = false
+    private var editorDeadline = Date.distantPast
+    private var lastContact = Date.distantPast
+    private var endedSessions: [(id: String, result: String)] = []
+
+    private func endSession(_ result: String) {
+        if let id {
+            endedSessions.append((id, result))
+            if endedSessions.count > 64 { endedSessions.removeFirst() }
+        }
+        focus = nil
+        buffer.removeAll()
+        receipt = result
+    }
+
+    private func abandonEmptySession(expired: Bool = false) {
+        // A failed microphone must not erase text the user typed on Starbase.
+        if let panel, !panel.editor.string.isEmpty {
+            pendingReview = true
+            receipt = "draft-on-starbase"
+            buffer.removeAll()
+            panel.review(panel.editor.string, hint: "听写已结束。可以编辑或粘贴这份草稿。")
+        } else {
+            endSession(expired ? "expired" : "cancelled")
+            closeEditor()
+        }
+    }
+
+    private func checkEditorLifetime(_ session: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.id == session, self.panel != nil, !self.pendingReview else { return }
+            if Date() >= self.editorDeadline || Date().timeIntervalSince(self.lastContact) >= 15 {
+                self.abandonEmptySession(expired: true)
+            } else { self.checkEditorLifetime(session) }
+        }
+    }
 
     private func closeEditor() {
         panel?.window.delegate = nil
@@ -257,6 +296,7 @@ final class DictationReceiver {
     func handle(_ body: String) -> String {
         let parts = body.split(separator: ":", maxSplits: 3).map(String.init)
         guard parts.count >= 2, UUID(uuidString: parts[1]) != nil else { return "invalid" }
+        if let ended = endedSessions.last(where: { $0.id == parts[1] }) { return ended.result }
         let wantsEditor = parts[0] == "editor" || parts[0] == "recover"
         if wantsEditor || parts[0] == "begin" {
             if id != parts[1], let panel {
@@ -283,29 +323,28 @@ final class DictationReceiver {
                 let draft = StarbaseDraftPanel()
                 draft.retry = { [weak self] in self?.retryEditor() }
                 draft.dismiss = { [weak self] in
-                    self?.receipt = "cancelled"
-                    self?.focus = nil
-                    self?.buffer.removeAll()
+                    self?.endSession("cancelled")
                     self?.panel = nil
                     self?.pendingReview = false
                 }
                 panel = draft
                 draft.window.orderFrontRegardless()
-                let session = id
-                DispatchQueue.main.asyncAfter(deadline: .now()+1800) { [weak self] in
-                    guard let self, self.id == session, !self.pendingReview else { return }
-                    self.closeEditor()
-                }
+                lastContact = Date()
+                editorDeadline = Date().addingTimeInterval(15)
+                checkEditorLifetime(parts[1])
             }
             return "ready:" + (target?.bundle ?? "")
         }
         guard expiry > Date(), id == parts[1] else { return "expired" }
         if let receipt { return receipt }
+        lastContact = Date()
+        if parts[0] == "abandon" { abandonEmptySession(); return receipt ?? "cancelled" }
         if parts[0] == "status" { return "part:" + String(nextPart) }
         if parts[0] == "cancel" {
-            closeEditor(); focus = nil; buffer.removeAll(); receipt = "cancelled"; return "cancelled"
+            endSession("cancelled"); closeEditor(); return "cancelled"
         }
         if parts[0] == "recording" || parts[0] == "transcribing" {
+            editorDeadline = parts[0] == "recording" ? expiry : Date().addingTimeInterval(75)
             panel?.hint.stringValue = parts[0] == "recording" ? "正在听写。再按一次 OK 结束。" : "正在转写…"
             return "ok"
         }
