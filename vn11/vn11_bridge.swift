@@ -5,7 +5,6 @@ import Darwin
 import Dispatch
 import Foundation
 import IOKit.hid
-import SystemConfiguration
 
 setbuf(stderr, nil)
 AccessoryRouter.configureRole()
@@ -563,8 +562,6 @@ func performLocal(_ action: RemoteAction) {
 }
 
 func dispatch(_ action: RemoteAction) {
-    let defaultOK = action == .ok && peerConfig.role == "sender" && configuredAction(.ok) == nil
-    if defaultOK, RemoteDictation.shared.handleOK() { return }
     if AccessoryRouter.shared.forward(action.rawValue) {
         logAction("VN11", "\(action.rawValue) -> handled by the other Mac")
         return
@@ -1025,14 +1022,6 @@ if CommandLine.arguments.dropFirst().first == "--check-binding" {
     exit(0)
 }
 
-// Starbase owns its microphone. Even an older paired sender must not
-// open a remote draft or insert a transcript into its focused application.
-if peerConfig.role == "receiver" && peerConfig.accessoriesOnly,
-   (SCDynamicStoreCopyLocalHostName(nil) as String?)?.lowercased() == "marina" {
-    let receiver = DictationReceiver()
-    peerDictationProvider = { body in DispatchQueue.main.sync { receiver.handle(body) } }
-}
-
 peerLinkStart { name, _ in
     guard let action = RemoteAction(rawValue: name) else {
         fputs("Peer sent unknown button '\(name)'\n", stderr)
@@ -1049,10 +1038,7 @@ AccessoryRouter.shared.start()
 if peerConfig.role == "receiver" {
     writeBridgeStatus(mode: "peer-receiver", device: "none", detail: "running actions forwarded by the other Mac")
     fputs("VN11 bridge is running as a peer receiver (no HID).\n", stderr)
-    let receiverApp = NSApplication.shared
-    receiverApp.setActivationPolicy(.accessory)
-    receiverApp.run()
-    exit(0)
+    dispatchMain()
 }
 
 writeBridgeStatus(mode: "starting", device: "unknown", detail: "initializing IOHID manager")
@@ -1112,6 +1098,4 @@ let keepAliveTimer = CFRunLoopTimerCreate(
 )
 CFRunLoopAddTimer(CFRunLoopGetCurrent(), keepAliveTimer, CFRunLoopMode.defaultMode)
 
-let application = NSApplication.shared
-application.setActivationPolicy(.accessory)
-application.run()
+CFRunLoopRun()

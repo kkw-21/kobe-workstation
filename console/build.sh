@@ -14,7 +14,7 @@ for bridge in mouse vn11; do mkdir -p "$stage/$bridge"; done
 cp "$repo/mouse/mouse_bridge.swift" "$stage/mouse/main.swift"
 cp "$repo/vn11/vn11_bridge.swift" "$stage/vn11/main.swift"
 swiftc -target arm64-apple-macos14.0 -O "$stage/mouse/main.swift" "$repo/mouse/hidpp.swift" "$repo/shared/peer_link.swift" "$repo/shared/actions.swift" "$repo/shared/accessory_router.swift" -o "$app/Contents/Helpers/MouseBridge"
-swiftc -target arm64-apple-macos14.0 -O "$stage/vn11/main.swift" "$repo/shared/peer_link.swift" "$repo/shared/actions.swift" "$repo/shared/accessory_profile.swift" "$repo/shared/accessory_router.swift" "$repo/vn11/remote_dictation.swift" "$repo/vn11/dictation_delivery.swift" "$repo/shared/workstation_clipboard.swift" -o "$app/Contents/Helpers/VN11BridgeRuntime"
+swiftc -target arm64-apple-macos14.0 -O "$stage/vn11/main.swift" "$repo/shared/peer_link.swift" "$repo/shared/actions.swift" "$repo/shared/accessory_profile.swift" "$repo/shared/accessory_router.swift" -o "$app/Contents/Helpers/VN11BridgeRuntime"
 accessories="$app/Contents/Resources/Accessories"
 mkdir -p "$accessories/vn11"
 cp "$repo/config/mouse.default.conf" "$repo/console/install-accessories.command" "$accessories/"

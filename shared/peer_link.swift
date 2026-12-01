@@ -85,7 +85,6 @@ nonisolated(unsafe) var peerStatusReceived: ((String) -> Void)?
 /// Answers a "desk" request with this Mac's displays and desktops (see
 /// menu/desk.swift). A bridge that sets no provider does not answer.
 nonisolated(unsafe) var peerDesktopAction: ((String) -> String)?
-nonisolated(unsafe) var peerDictationProvider: ((String) -> String)?
 nonisolated(unsafe) var peerNotchProvider: ((Data) -> Data?)?
 nonisolated(unsafe) var peerDeskProvider: (() -> String)?
 
@@ -574,10 +573,6 @@ final class PeerReceiver {
     }
 
     private func handle(_ packet: PeerPacket) -> String? {
-        if packet.type == "dictation" {
-            guard peerConfig.role == "receiver", peerConfig.accessoriesOnly, peerChannel == 0 else { return nil }
-            return peerDictationProvider?(packet.body)
-        }
         if peerConfig.accessoriesOnly && !["ping", "evt"].contains(packet.type) { return nil }
         switch packet.type {
         case "ping":
