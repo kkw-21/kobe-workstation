@@ -27,30 +27,14 @@ private struct Viewer {
               let owner = element(canvas, "AXWindow"), CFEqual(window, owner),
               let title = attribute(canvas, "AXTitle") as? String else { return nil }
         let host = title.lowercased()
-        guard let name = ["Starbase", "Marina"].first(where: { host == $0.lowercased() || host == $0.lowercased() + ".local" }) else { return nil }
+        guard host == "marina" || host == "marina.local" else { return nil }
+        let name = "Marina"
         return Viewer(app: app, window: window, canvas: canvas, name: name)
     }
 
     func matchesFocus() -> Bool {
         guard let current = Self.focused() else { return false }
         return current.name == name && CFEqual(window, current.window) && CFEqual(canvas, current.canvas)
-    }
-}
-
-private enum DictationTarget {
-    case sharedScreen(Viewer)
-    case physicalStarbase
-
-    var name: String {
-        switch self {
-        case let .sharedScreen(viewer): return viewer.name
-        case .physicalStarbase: return "Starbase"
-        }
-    }
-
-    var viewer: Viewer? {
-        if case let .sharedScreen(viewer) = self { return viewer }
-        return nil
     }
 }
 
@@ -91,43 +75,9 @@ enum ChatGPTMicrophone {
 final class RemoteDictation: NSObject, NSWindowDelegate {
     static let shared = RemoteDictation()
     private var delivery: DictationDelivery?
-    private var target: DictationTarget?
-    private var starbaseSession: DictationDelivery?
-    private var unsentText: String?
-    private var postedStatus = ""
-    private let statusQueue = DispatchQueue(label: "workstation.dictation.status")
-    private func reportStage(_ stage: String) {
-        guard let transaction = starbaseSession, postedStatus != stage else { return }
-        postedStatus = stage
-        statusQueue.async { _ = transaction.editorCommand(stage) }
-    }
-
-    private func watchEditor(_ transaction: DictationDelivery, session: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            guard self.generation == session, self.starbaseSession?.id == transaction.id else { return }
-            self.statusQueue.async {
-                let state = transaction.editorCommand("status")
-                DispatchQueue.main.async {
-                    guard self.generation == session, self.starbaseSession?.id == transaction.id else { return }
-                    let expiredStart = state == "expired" && (self.phase == .preparing || self.phase == .startingMic)
-                    if state == "cancelled" || state == "draft-on-starbase" || expiredStart {
-                        self.cancelCapture(notifyReceiver: false)
-                    } else { self.watchEditor(transaction, session: session) }
-                }
-            }
-        }
-    }
-
-    private func stopFailedCapture(_ message: String) {
-        guard starbaseSession != nil else { hint.stringValue = message; return }
-        peerLog("Starbase capture ended: " + message)
-        phase = .cancelling
-        generation += 1
-        reportStage("abandon")
-        finishCancellation()
-    }
+    private var target: Viewer?
     private var window: NSPanel?
-    private var editor = NSTextView()
+    private let editor = NSTextView()
     private let hint = NSTextField(labelWithString: "")
     private let copyButton = NSButton()
     private let pasteButton = NSButton()
@@ -135,16 +85,12 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     private enum DraftRecovery { case refocus, copyOnly }
     private var recovery: DraftRecovery?
     private var originalApplication: String?
-    private enum CapturePhase { case idle, preparing, startingMic, recording, transcribing, delivering, cancelling }
-    private var phase: CapturePhase = .idle
-    private var recordingSince: TimeInterval?
-    private var shortEmptyDeadline: TimeInterval?
-    private var nextAfterCancel: DictationTarget?
-    private var finishing: Bool { phase == .transcribing || phase == .delivering || phase == .cancelling }
-    private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private var finishing = false
     private var generation = 0
-    private var finishOnFocus = false
+    private var needsDictationStart = false
+    private var awaitingMicrophone = false
     private var stopWhenReady = false
+    private var recording = false
     private var discardResult = false
 
     // ChatGPT can insert its transcript using Cmd-V. A bare AppKit agent
@@ -164,117 +110,27 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         NSApp.mainMenu = menu
     }
 
-    private func userPressedOK() {
-        if phase == .cancelling { nextAfterCancel = target; return }
-        if starbaseSession != nil {
-            switch phase {
-            case .preparing, .startingMic, .transcribing:
-                cancelCapture(notifyReceiver: true)
-                return
-            default: break
-            }
-        }
-        finish()
-    }
-
-    private func cancelCapture(notifyReceiver: Bool) {
-        guard target != nil, phase != .cancelling else { return }
-        if notifyReceiver { reportStage("cancel") }
-        let previous = phase
-        phase = .cancelling
-        generation += 1  // invalidate polls, transcript settling and delivery callbacks
-        let session = generation
-        peerLog("dictation cancelled during " + String(describing: previous))
-        if previous == .startingMic || previous == .recording {
-            // The start toggle may have been posted before Core Audio reports
-            // capture. Stop only our confirmed active microphone, exactly once.
-            stopCancelledMic(session, deadline: uptime + (previous == .startingMic ? 10 : 0))
-        } else if previous == .transcribing {
-            drainCancelledTranscript(session)
-        } else { finishCancellation() }
-    }
-
-    private func drainCancelledTranscript(_ session: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now()+2) {
-            if self.generation == session { self.finishCancellation() }
-        }
-    }
-
-    private func stopCancelledMic(_ session: Int, deadline: TimeInterval) {
-        guard generation == session, phase == .cancelling else { return }
-        if ChatGPTMicrophone.active == true {
-            tapRightControl()
-            // Keep the private view briefly to absorb a final transcript.
-            drainCancelledTranscript(session)
-        } else if uptime < deadline {
-            DispatchQueue.main.asyncAfter(deadline: .now()+0.12) { self.stopCancelledMic(session, deadline: deadline) }
-        } else { finishCancellation() }
-    }
-
-    private func finishCancellation() {
-        // Send cancellation before starting a queued session on the same peer.
-        let session = generation
-        statusQueue.async {
-            DispatchQueue.main.async {
-                guard self.generation == session, self.phase == .cancelling else { return }
-                let next = self.nextAfterCancel
-                self.window?.close()
-                if let next { self.begin(next) }
-            }
-        }
-    }
-
     // A second OK completes the transaction pinned by the first OK.
     func handleOK() -> Bool {
         // A draft on another display must never capture an OK intended for a local app.
-        if let target {
-            if NSApp.isActive, window?.isKeyWindow == true {
-                userPressedOK()
-                return true
-            }
-            if target.name == "Starbase", Viewer.focused()?.name == target.name {
-                return handlePhysicalOK(host: target.name)
-            }
-            return false
-        }
-        guard let viewer = Viewer.focused() else { return false }
-        begin(.sharedScreen(viewer))
-        return true
-    }
-
-    func handlePhysicalOK(host: String) -> Bool {
-        guard ["starbase", "starbase.local"].contains(host.lowercased()) else { return false }
         if target != nil {
-            // The second physical OK may arrive after Universal Control
-            // took key focus. Finish the same transaction once the editor is key.
-            guard target?.name == "Starbase" else { return false }
-            if phase == .cancelling || phase == .transcribing || phase == .startingMic || phase == .preparing {
-                userPressedOK()
-                return true
-            }
-            finishOnFocus = true
-            NSApp.activate(ignoringOtherApps: true)
-            window?.makeKeyAndOrderFront(nil)
-            if finishOnFocus, window?.isKeyWindow == true {
-                finishOnFocus = false
-                userPressedOK()
-            }
+            guard NSApp.isActive, window?.isKeyWindow == true else { return false }
+            finish()
             return true
         }
-        begin(.physicalStarbase)
+        guard let viewer = Viewer.focused() else { return false }
+        begin(viewer)
         return true
     }
 
-    private func begin(_ destination: DictationTarget) {
+    private func begin(_ destination: Viewer) {
         if ChatGPTMicrophone.active == true {
             // This tap belongs to the already-running local dictation.
             tapRightControl()
             return
         }
         let transaction = DictationDelivery(host: destination.name)
-        let onStarbase = destination.name == "Starbase"
-        let readiness = onStarbase ? transaction?.beginEditor() : transaction?.begin()
-        if readiness == "handled" || readiness == "busy" { return }
+        let readiness = transaction?.begin()
         guard let transaction, readiness?.hasPrefix("ready:") == true else {
             let message: String
             switch readiness {
@@ -299,25 +155,15 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         }
         originalApplication = readiness.map { String($0.dropFirst("ready:".count)) }
         delivery = transaction
-        if onStarbase { starbaseSession = transaction }
         present(destination)
-        if onStarbase { watchEditor(transaction, session: generation) }
     }
 
-    private func present(_ destination: DictationTarget) {
+    private func present(_ destination: Viewer) {
         installEditMenu()
         target = destination
-        editor = NSTextView()
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 465, height: 190),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window = panel
-        // ChatGPT delivers the transcript to a key NSTextView on the Mac
-        // with the microphone. The visible editor lives on the paired Mac.
-        if starbaseSession != nil {
-            panel.alphaValue = 0
-            panel.sharingType = .none
-            panel.isExcludedFromWindowsMenu = true
-        }
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.delegate = self
@@ -356,7 +202,7 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         // Keep the local editor near the remote window on multi-display desks.
         panel.center()
         var topLeft = CGPoint.zero, size = CGSize.zero
-        if let viewer = destination.viewer, let pos = attribute(viewer.window, "AXPosition"), let dimensions = attribute(viewer.window, "AXSize"),
+        if let pos = attribute(destination.window, "AXPosition"), let dimensions = attribute(destination.window, "AXSize"),
            CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(dimensions) == AXValueGetTypeID(),
            AXValueGetValue(pos as! AXValue, .cgPoint, &topLeft), AXValueGetValue(dimensions as! AXValue, .cgSize, &size),
            let primary = NSScreen.screens.first {
@@ -365,46 +211,29 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
                 panel.setFrameOrigin(NSPoint(x:center.x - panel.frame.width / 2, y:center.y - panel.frame.height / 2))
             }
         }
-        // On the physical display the two OK presses are the controls. Keep
-        // a real first responder for ChatGPT without showing the draft form.
-        if case .physicalStarbase = destination {
-            panel.setContentSize(NSSize(width: 435, height: 38))
-            scroll.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
-            scroll.alphaValue = 0
-            paste.isHidden = true
-            cancel.isHidden = true
-            hint.frame = NSRect(x: 12, y: 7, width: 410, height: 23)
-            if let screen = NSScreen.main {
-                panel.setFrameTopLeftPoint(NSPoint(x: screen.visibleFrame.minX + 16,
-                                                   y: screen.visibleFrame.maxY - 12))
-            }
-        }
-        phase = .preparing
+        needsDictationStart = true
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(editor)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        if finishOnFocus {
-            finishOnFocus = false
-            userPressedOK()
-        }
-        guard phase == .preparing, let panel = window else { return }
+        guard needsDictationStart, let panel = window else { return }
         let session = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            guard session == self.generation, panel.isKeyWindow, self.phase == .preparing else { return }
+            guard session == self.generation, panel.isKeyWindow, self.needsDictationStart, !self.finishing else { return }
+            self.needsDictationStart = false
             guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").isEmpty ||
                   !NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.chat").isEmpty else {
-                self.stopFailedCapture("请在 MacBook 打开 ChatGPT，再重新开始。")
+                self.hint.stringValue = "请在 MacBook 打开 ChatGPT，再重新开始。"
                 return
             }
             panel.makeFirstResponder(self.editor)
             guard ChatGPTMicrophone.active == false else {
-                self.stopFailedCapture("无法确认 ChatGPT 麦克风空闲，请取消后重试。")
+                self.hint.stringValue = "无法确认 ChatGPT 麦克风空闲，请取消后重试。"
                 return
             }
-            self.phase = .startingMic
+            self.awaitingMicrophone = true
             self.hint.stringValue = "正在等 ChatGPT 打开麦克风…"
             tapRightControl()
             peerLog("ChatGPT start requested for " + (self.target?.name ?? "viewer"))
@@ -416,22 +245,22 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             guard self.generation == session, let destination = self.target, !self.finishing else { return }
             let active = ChatGPTMicrophone.active
-            if self.phase == .startingMic {
+            if self.awaitingMicrophone {
                 if active == true {
-                    self.phase = .recording
-                    self.recordingSince = self.uptime
-                    self.reportStage("recording")
+                    self.awaitingMicrophone = false
+                    self.recording = true
                     peerLog("ChatGPT microphone active for " + destination.name)
                     self.hint.stringValue = "麦克风已打开。请说话，再按 OK 粘贴。"
                     if self.stopWhenReady { self.finish(); return }
                 } else if DispatchTime.now() >= deadline {
-                    self.phase = .idle
-                    self.stopFailedCapture("未检测到 ChatGPT 开始录音，请取消后重试。")
+                    self.awaitingMicrophone = false
+                    self.hint.stringValue = "未检测到 ChatGPT 开始录音，请取消后重试。"
                     if self.discardResult { self.window?.close() }
                     return
                 }
-            } else if self.phase == .recording, active == false {
+            } else if self.recording, active == false {
                 // A physical Control tap or ChatGPT itself may have stopped it.
+                self.recording = false
                 self.finish()
                 return
             }
@@ -444,34 +273,28 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     }
 
     @objc private func closePanel() {
-        if starbaseSession != nil { cancelCapture(notifyReceiver: true); return }
-        if phase == .recording || phase == .startingMic || finishing {
+        if recording || awaitingMicrophone || finishing {
             discardResult = true
-            if phase == .recording || phase == .startingMic { finish() }
+            if recording || awaitingMicrophone { finish() }
             hint.stringValue = "已取消，等待 ChatGPT 结束本次听写。"
         } else { window?.close() }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard phase != .recording && phase != .startingMic && !finishing else { closePanel(); return false }
+        guard !recording && !awaitingMicrophone && !finishing else { closePanel(); return false }
         return true
     }
 
     func windowWillClose(_ notification: Notification) {
-        phase = .idle
-        recordingSince = nil
-        shortEmptyDeadline = nil
-        nextAfterCancel = nil
+        recording = false
+        awaitingMicrophone = false
         stopWhenReady = false
-        finishOnFocus = false
         discardResult = false
         generation += 1
         target = nil
         delivery = nil
-        starbaseSession = nil
-        postedStatus = ""
-        unsentText = nil
         window = nil
+        finishing = false
         editor.string = ""
         recovery = nil
         originalApplication = nil
@@ -479,19 +302,13 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
 
     @objc private func finish() {
         guard !finishing, let destination = target else { return }
-        if let unsentText, let transaction = starbaseSession {
-            delivery = transaction
-            phase = .delivering
-            deliver(unsentText, to: destination.name, session: generation)
-            return
-        }
         if let recovery {
             guard recovery == .refocus else { return }
             // Only a user action can bind a rejected draft to a newly selected field.
             // Do not use a new transaction after an unconfirmed final commit.
             let text = editor.string
             guard !text.isEmpty else { return }
-            if let viewer = destination.viewer { viewer.app.activate(options: []) }
+            destination.app.activate(options: [])
             let transaction = DictationDelivery(host: destination.name)
             let readiness = transaction?.begin()
             guard let transaction, let originalApplication, readiness == "ready:" + originalApplication else {
@@ -500,72 +317,58 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
             }
             self.recovery = nil
             delivery = transaction
-            phase = .delivering
+            finishing = true
             restore(destination, text, generation)
             return
         }
-        if phase == .preparing || phase == .startingMic { stopWhenReady = true; return }
-        let wasRecording = phase == .recording
-        phase = .transcribing
+        if needsDictationStart || awaitingMicrophone { stopWhenReady = true; return }
+        finishing = true
         let session = generation
-        if starbaseSession != nil, let start = recordingSince, uptime - start < 1.2 {
-            shortEmptyDeadline = uptime + 4
-        }
-        if wasRecording {
+        needsDictationStart = false
+        if recording {
+            recording = false
             if ChatGPTMicrophone.active == true {
                 tapRightControl()
                 peerLog("ChatGPT finish requested for " + destination.name)
             }
         }
-        reportStage("transcribing")
         hint.stringValue = "正在等 ChatGPT 把转写文字填进本地输入框…"
         // ChatGPT can return the final transcript asynchronously after the
         // second tap. Only accept text delivered into this session's own editor.
         settle(destination, session, previous: editor.string, stable: 0, attempts: 0)
     }
 
-    private func settle(_ destination: DictationTarget, _ session: Int, previous: String, stable: Int, attempts: Int) {
+    private func settle(_ destination: Viewer, _ session: Int, previous: String, stable: Int, attempts: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             guard self.generation == session else { return }
             let text = self.editor.string
             let quiet = !self.editor.hasMarkedText() && previous == text ? stable + 1 : 0
             if quiet >= 3 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 if self.discardResult { self.window?.close(); return }
-                guard self.starbaseSession != nil || self.window?.isKeyWindow == true else {
-                    self.phase = .idle
+                guard self.window?.isKeyWindow == true else {
+                    self.finishing = false
                     self.hint.stringValue = "转写已就绪，按 OK 粘贴。"
                     return
                 }
                 peerLog("ChatGPT transcript received for " + destination.name)
                 self.restore(destination, text, session)
-            } else if let deadline = self.shortEmptyDeadline, self.uptime >= deadline,
-                      text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !self.editor.hasMarkedText() {
-                self.stopFailedCapture("短录音没有返回文字，已收起。")
             } else if attempts < 400 {
                 self.settle(destination, session, previous: text, stable: quiet, attempts: attempts + 1)
             } else {
                 if self.discardResult { self.window?.close(); return }
                 peerLog("ChatGPT returned no text to the local editor before timeout")
-                self.phase = .idle
-                self.stopFailedCapture("未收到转写。请确认 ChatGPT 的单击键是右 Control。")
+                self.hint.stringValue = "未收到转写。请确认 ChatGPT 的单击键是右 Control。"
+                self.finishing = false
             }
         }
     }
 
-    private func restore(_ destination: DictationTarget, _ text: String, _ session: Int) {
+    private func restore(_ destination: Viewer, _ text: String, _ session: Int) {
         // An inactive Screen Sharing process can have no AXFocusedWindow.
         // Reactivate it, then require the original window AND canvas before paste.
-        phase = .delivering
         window?.orderOut(nil)
-        if starbaseSession != nil {
-            deliver(text, to: destination.name, session: session)
-        } else if let viewer = destination.viewer {
-            viewer.app.activate(options: [])
-            checkFocus(viewer, text, session, attempts: 10)
-        } else {
-            // The receiver validates the original field again at paste time.
-            deliver(text, to: destination.name, session: session)
-        }
+        destination.app.activate(options: [])
+        checkFocus(destination, text, session, attempts: 10)
     }
 
     private func checkFocus(_ viewer: Viewer, _ text: String, _ session: Int, attempts: Int) {
@@ -586,35 +389,13 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
         // Never re-send an unconfirmed commit from the UI. Its first copy
         // may already have inserted the text even when the reply was lost.
         self.delivery = nil
-        let remoteEditor = starbaseSession != nil
         DispatchQueue.global(qos: .userInitiated).async {
-            var result = delivery.send(text, resumeEditor: remoteEditor)
-            var replacement: DictationDelivery?
-            // If the receiver restarted, the old commit may have succeeded.
-            // Recover the transcript into a review-only editor, never auto-paste it.
-            if remoteEditor, result == "expired", let fresh = DictationDelivery(host: name),
-               fresh.beginEditor(reviewOnly: true)?.hasPrefix("ready:") == true {
-                replacement = fresh
-                result = fresh.send(text, resumeEditor: true)
-            }
-            let finalResult = result
-            let recoveredSession = replacement
+            let result = delivery.send(text)
             DispatchQueue.main.async {
                 guard self.generation == session else { return }
-                let result = finalResult
-                if let recoveredSession {
-                    self.starbaseSession = recoveredSession
-                    self.watchEditor(recoveredSession, session: session)
-                }
                 peerLog("dictation " + name + " receipt: " + result)
-                if ["inserted", "paste-posted", "draft-on-starbase", "cancelled"].contains(result) {
+                if ["inserted", "paste-posted"].contains(result) {
                     self.window?.close()
-                } else if remoteEditor {
-                    // Keep the exact text and operation ID when a reply is lost.
-                    // A later OK queries the receiver before sending more data.
-                    self.unsentText = text
-                    self.phase = .idle
-                    peerLog("Starbase transcript retained for delivery: " + result)
                 } else {
                     if ["focus-changed", "clipboard-only", "transfer", "expired", "clipboard-error"].contains(result) {
                         self.fallback(.refocus, message: "文字已保留。在 " + name + " 点回原应用的输入框，再按 OK。")
@@ -629,17 +410,11 @@ final class RemoteDictation: NSObject, NSWindowDelegate {
     private func fallback(_ state: DraftRecovery, message: String) {
         recovery = state
         // Keep the draft if the original session disconnected or lost control.
-        if let panel = window, let scroll = editor.enclosingScrollView, scroll.alphaValue == 0 {
-            panel.setContentSize(NSSize(width: 465, height: 190))
-            scroll.frame = NSRect(x: 16, y: 50, width: 433, height: 96)
-            scroll.alphaValue = 1
-            hint.frame = NSRect(x: 16, y: 153, width: 433, height: 26)
-        }
         copyButton.isHidden = false
         pasteButton.isHidden = state == .copyOnly
         cancelButton.isHidden = false
         hint.stringValue = message
-        phase = .idle
+        finishing = false
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(editor)

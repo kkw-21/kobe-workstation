@@ -5,6 +5,7 @@ import Darwin
 import Dispatch
 import Foundation
 import IOKit.hid
+import SystemConfiguration
 
 setbuf(stderr, nil)
 AccessoryRouter.configureRole()
@@ -564,8 +565,7 @@ func performLocal(_ action: RemoteAction) {
 func dispatch(_ action: RemoteAction) {
     let defaultOK = action == .ok && peerConfig.role == "sender" && configuredAction(.ok) == nil
     if defaultOK, RemoteDictation.shared.handleOK() { return }
-    let physicalOK = defaultOK ? RemoteDictation.shared.handlePhysicalOK(host:) : nil
-    if AccessoryRouter.shared.forward(action.rawValue, handlePhysicalTarget: physicalOK) {
+    if AccessoryRouter.shared.forward(action.rawValue) {
         logAction("VN11", "\(action.rawValue) -> handled by the other Mac")
         return
     }
@@ -1025,7 +1025,10 @@ if CommandLine.arguments.dropFirst().first == "--check-binding" {
     exit(0)
 }
 
-if peerConfig.role == "receiver" && peerConfig.accessoriesOnly {
+// Starbase owns its microphone. Even an older paired sender must not
+// open a remote draft or insert a transcript into its focused application.
+if peerConfig.role == "receiver" && peerConfig.accessoriesOnly,
+   (SCDynamicStoreCopyLocalHostName(nil) as String?)?.lowercased() == "marina" {
     let receiver = DictationReceiver()
     peerDictationProvider = { body in DispatchQueue.main.sync { receiver.handle(body) } }
 }
