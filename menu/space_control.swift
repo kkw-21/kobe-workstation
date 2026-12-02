@@ -865,7 +865,13 @@ private func boardAction(_ side:String,_ machine:String,_ display:String,_ actio
         let displays = reading["displays"] as? [[String:Any]] ?? []
         let spaces = displays.first { $0["uuid"] as? String == display }?["spaces"] as? [[String:Any]] ?? []
         let includesCreated = created.map { id in spaces.contains { $0["uuid"] as? String == id } } ?? true
-        if reading["overview"] as? Bool != true && includesCreated {
+        // Opening Codex already verified the new window's ID, focus and Space.
+        // The global Mission Control heuristic can include another display.
+        let codexTargetCurrent = status == "ok" && action.hasPrefix("codex/") && spaces.contains {
+            guard let uuid = $0["uuid"] as? String else { return false }
+            return action == "codex/" + uuid && $0["current"] as? Bool == true
+        }
+        if (reading["overview"] as? Bool != true || codexTargetCurrent) && includesCreated {
             reading.removeValue(forKey:"usage")
             reading["local"] = local
             if status.hasPrefix("selected:") { return ["reading":reading,"selected":String(status.dropFirst("selected:".count))] }
