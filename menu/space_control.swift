@@ -408,6 +408,12 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
     guard let bundle = bundles[kind] else { return "invalid" }
     guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else { return "not-installed" }
     func current() -> Bool { liveSpaces(display).contains { $0["current"] as? Bool == true && $0["uuid"] as? String == space } }
+    if kind == "codex", !current() {
+        let selection = selectDesktop(display,space)
+        guard ["ok","requested"].contains(selection) else { return selection }
+        for _ in 0..<30 where !current() { Thread.sleep(forTimeInterval:0.05) }
+        guard current() else { return "unconfirmed" }
+    }
     if NSRunningApplication.runningApplications(withBundleIdentifier:bundle).isEmpty {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
@@ -433,6 +439,7 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
         // Include off-Space windows even if AX does not currently enumerate them.
         let existing = (CGWindowListCopyWindowInfo(.optionAll,kCGNullWindowID) as? [[String:Any]] ?? []).filter { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid }
         let before = Set(existing.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
+        let existingAX = Set(windows().compactMap(windowID))
         if kind == "youtube" {
             guard let executable = Bundle(url:url)?.executableURL else { return "not-installed" }
             let launcher = Process()
@@ -444,7 +451,7 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
         } else if let item, AXUIElementPerformAction(item,kAXPressAction as CFString) != .success { return "app-command" }
         for _ in 0..<60 {
             Thread.sleep(forTimeInterval:0.08)
-            let candidate = windows().first(where:{ attribute($0,"AXSubrole") as? String == "AXStandardWindow" && windowID($0).map { !before.contains($0) } == true })
+            let candidate = windows().first(where:{ attribute($0,"AXSubrole") as? String == "AXStandardWindow" && windowID($0).map { !before.contains($0) && !existingAX.contains($0) } == true })
             guard let window = candidate, let id = windowID(window) else { continue }
             let bounds = CGDisplayBounds(screen)
             var pos = CGPoint(x:bounds.minX+28,y:bounds.minY+48)
@@ -471,6 +478,12 @@ private func openDesktopApp(_ kind:String,_ display:String,_ screen:CGDirectDisp
             if kind == "codex" {
                 guard let running = NSRunningApplication(processIdentifier:pid),
                       startCodexSession(window,app,running) else { return "app-command" }
+                // App commands are asynchronous. Confirm focus and placement
+                // after the new editor has had a chance to take focus.
+                Thread.sleep(forTimeInterval:0.20)
+                guard let focus = attribute(app,"AXFocusedWindow"),
+                      windowID(unsafeDowncast(focus,to:AXUIElement.self)) == id,
+                      placed(), current(), visibleOnScreen() else { return "placement" }
             }
             return "ok"
         }
