@@ -846,13 +846,18 @@ private func boardAction(_ side:String,_ machine:String,_ display:String,_ actio
     }
     if action.hasPrefix("snapshot"), status.hasPrefix("jpeg:") { return ["jpeg":String(status.dropFirst(5))] }
     guard status == "ok" || status.hasPrefix("created:") || status.hasPrefix("selected:") else { return ["error":status] }
+    let created = status.hasPrefix("created:") ? String(status.dropFirst("created:".count)) : nil
     for _ in 0..<24 {
         guard var reading = local ? deskRead() : readPeer() else { return ["error":"unconfirmed"] }
-        if reading["overview"] as? Bool != true {
+        let displays = reading["displays"] as? [[String:Any]] ?? []
+        let spaces = displays.first { $0["uuid"] as? String == display }?["spaces"] as? [[String:Any]] ?? []
+        let includesCreated = created.map { id in spaces.contains { $0["uuid"] as? String == id } } ?? true
+        if reading["overview"] as? Bool != true && includesCreated {
             reading.removeValue(forKey:"usage")
             reading["local"] = local
             if status.hasPrefix("selected:") { return ["reading":reading,"selected":String(status.dropFirst("selected:".count))] }
-            return ["reading":reading,"created":String(status.dropFirst("created:".count))]
+            if let created { return ["reading":reading,"created":created] }
+            return ["reading":reading]
         }
         Thread.sleep(forTimeInterval:0.12)
     }
