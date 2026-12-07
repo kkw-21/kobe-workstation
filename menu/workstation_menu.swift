@@ -883,6 +883,15 @@ func open(path: String, asText: Bool = false) {
     }
 }
 
+// The board client only exchanges requests; it must not claim GUI focus.
+if CommandLine.arguments.count == 6, CommandLine.arguments[1] == "--board-space" {
+    peerChannel = 2
+    let a = CommandLine.arguments
+    let result = a[2] == "local" ? BoardSpaceInbox.request(a[3], a[4], a[5]) : switchFromBoard(a[2], a[3], a[4], a[5])
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:result))
+    exit(0)
+}
+
 let app = NSApplication.shared
 
 // --snapshot <file.png>: draw the status panel once into a PNG and exit, to
@@ -912,13 +921,6 @@ if let flag = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.ar
     exit(0)
 }
 
-if CommandLine.arguments.count == 6, CommandLine.arguments[1] == "--board-space" {
-    peerChannel = 2
-    let a = CommandLine.arguments
-    let result = a[2] == "local" ? BoardSpaceInbox.request(a[3], a[4], a[5]) : switchFromBoard(a[2], a[3], a[4], a[5])
-    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:result))
-    exit(0)
-}
 
 signal(SIGPIPE, SIG_IGN)
 let delegate = AppDelegate()
