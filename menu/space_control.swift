@@ -450,10 +450,13 @@ private func openEmptyDesktop(_ display:String,_ screen:CGDirectDisplayID) -> St
     if index != current {
         guard AXIsProcessTrusted() else { return "accessibility" }
         // A Dock swipe only reaches the display under the physical pointer, which a request from the paired Mac
-        // cannot count on. Try it first (it avoids any focus change), then the pointer-independent selection.
-        if !selectQuietly(display,screen,uuid) {
-            guard selectDesktop(display,uuid) == "ok",
-                  currentSpaceID(on:display,main:CGDisplayIsMain(screen) != 0) == uuid else { return "unconfirmed" }
+        // cannot count on. Use the same pointer-independent selection as the desktop and chat buttons.
+        let status = selectDesktop(display,uuid)
+        guard ["ok","requested"].contains(status) else { return status == "unconfirmed" ? "empty-unconfirmed" : status }
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
+        while !liveSpaces(display).contains(where:{ $0["uuid"] as? String == uuid && $0["current"] as? Bool == true }) {
+            if ProcessInfo.processInfo.systemUptime >= deadline { return "empty-unconfirmed" }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.04))
         }
         guard let now = occupiedDesktops(on: screen) else { return "desktop-inventory" }
         if let id = spaces[index]["managedID"] as? NSNumber, now.contains(id) { return "desktop-became-busy" }
