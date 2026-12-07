@@ -449,7 +449,12 @@ private func openEmptyDesktop(_ display:String,_ screen:CGDirectDisplayID) -> St
     guard let index = empty.min(by:{ abs($0-current) < abs($1-current) }), let uuid = spaces[index]["uuid"] as? String else { return "no-empty-desktop" }
     if index != current {
         guard AXIsProcessTrusted() else { return "accessibility" }
-        guard selectQuietly(display,screen,uuid) else { return "unconfirmed" }
+        // A Dock swipe only reaches the display under the physical pointer, which a request from the paired Mac
+        // cannot count on. Try it first (it avoids any focus change), then the pointer-independent selection.
+        if !selectQuietly(display,screen,uuid) {
+            guard selectDesktop(display,uuid) == "ok",
+                  currentSpaceID(on:display,main:CGDisplayIsMain(screen) != 0) == uuid else { return "unconfirmed" }
+        }
         guard let now = occupiedDesktops(on: screen) else { return "desktop-inventory" }
         if let id = spaces[index]["managedID"] as? NSNumber, now.contains(id) { return "desktop-became-busy" }
     }
