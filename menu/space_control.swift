@@ -413,6 +413,22 @@ private func windowsOnDesktop(_ managed:NSNumber, screen:CGDirectDisplayID) -> S
     return result
 }
 
+/// Names of regular apps owning any of these windows when the window lives on this desktop alone.
+/// Overlays, menu-bar panels and helpers (accessory or background apps) are not someone's work.
+private func newAppWindowOwners(_ ids:Set<NSNumber>, only managed:NSNumber) -> [String] {
+    guard !ids.isEmpty, let rows = CGWindowListCopyWindowInfo([.optionAll,.excludeDesktopElements],0) as? [[String:Any]] else { return [] }
+    var names = Set<String>()
+    for row in rows {
+        guard let id = row[kCGWindowNumber as String] as? NSNumber, ids.contains(id),
+              (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+              (windowSpaces(boardConnection(),7,[id] as CFArray) as? [NSNumber]) == [managed],
+              let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+              NSRunningApplication(processIdentifier:pid)?.activationPolicy == .regular else { continue }
+        names.insert(row[kCGWindowOwnerName as String] as? String ?? "?")
+    }
+    return names.sorted()
+}
+
 private func occupiedDesktops(on screen:CGDirectDisplayID) -> Set<NSNumber>? {
     guard let ids = screenWindows(screen) else { return nil }
     if ids.isEmpty { return [] }
@@ -479,7 +495,8 @@ private func openEmptyDesktop(_ display:String,_ screen:CGDirectDisplayID) -> St
         // switch means someone opened something there.
         guard let id = spaces[index]["managedID"] as? NSNumber,
               let arrived = windowsOnDesktop(id, screen:screen) else { return "desktop-inventory" }
-        if !arrived.subtracting(known).isEmpty { return "desktop-became-busy" }
+        let owners = newAppWindowOwners(arrived.subtracting(known), only:id)
+        if !owners.isEmpty { return "desktop-became-busy:" + owners.joined(separator:",") }
     }
     return "selected:" + uuid
 }
