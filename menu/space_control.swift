@@ -391,15 +391,30 @@ private func closeDesktop(_ display:String,_ screen:CGDirectDisplayID,_ uuid:Str
 }
 
 // Use the full window inventory: the windows of an inactive desktop are offscreen.
-private func occupiedDesktops(on screen:CGDirectDisplayID) -> Set<NSNumber>? {
+/// Ordinary app windows that overlap this display, on any desktop.
+private func screenWindows(_ screen:CGDirectDisplayID) -> [NSNumber]? {
     guard let windows = CGWindowListCopyWindowInfo([.optionAll,.excludeDesktopElements],0) as? [[String:Any]] else { return nil }
     let bounds = CGDisplayBounds(screen)
-    let ids = windows.compactMap { row -> NSNumber? in
-        guard row[kCGWindowLayer as String] as? Int == 0,
+    let me = ProcessInfo.processInfo.processIdentifier
+    return windows.compactMap { row -> NSNumber? in
+        // Our own helper window is placed on the target desktop to select it; it is not someone's work.
+        guard row[kCGWindowLayer as String] as? Int == 0, row[kCGWindowOwnerPID as String] as? pid_t != me,
               let rect = row[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation:rect), frame.width > 1, frame.height > 1, frame.intersects(bounds) else { return nil }
         return row[kCGWindowNumber as String] as? NSNumber
     }
+}
+
+/// Window IDs that WindowServer places on one desktop of this display.
+private func windowsOnDesktop(_ managed:NSNumber, screen:CGDirectDisplayID) -> Set<NSNumber>? {
+    guard let ids = screenWindows(screen) else { return nil }
+    var result = Set<NSNumber>()
+    for id in ids where (windowSpaces(boardConnection(),7,[id] as CFArray) as? [NSNumber])?.contains(managed) == true { result.insert(id) }
+    return result
+}
+
+private func occupiedDesktops(on screen:CGDirectDisplayID) -> Set<NSNumber>? {
+    guard let ids = screenWindows(screen) else { return nil }
     if ids.isEmpty { return [] }
     guard let spaces = windowSpaces(boardConnection(),7,ids as CFArray) as? [NSNumber] else { return nil }
     return Set(spaces)
@@ -449,6 +464,7 @@ private func openEmptyDesktop(_ display:String,_ screen:CGDirectDisplayID) -> St
     guard let index = empty.min(by:{ abs($0-current) < abs($1-current) }), let uuid = spaces[index]["uuid"] as? String else { return "no-empty-desktop" }
     if index != current {
         guard AXIsProcessTrusted() else { return "accessibility" }
+        let known = Set(screenWindows(screen) ?? [])
         // A Dock swipe only reaches the display under the physical pointer, which a request from the paired Mac
         // cannot count on. Use the same pointer-independent selection as the desktop and chat buttons.
         let status = selectDesktop(display,uuid)
@@ -458,8 +474,12 @@ private func openEmptyDesktop(_ display:String,_ screen:CGDirectDisplayID) -> St
             if ProcessInfo.processInfo.systemUptime >= deadline { return "empty-unconfirmed" }
             RunLoop.current.run(until:Date().addingTimeInterval(0.04))
         }
-        guard let now = occupiedDesktops(on: screen) else { return "desktop-inventory" }
-        if let id = spaces[index]["managedID"] as? NSNumber, now.contains(id) { return "desktop-became-busy" }
+        // Windows shown on every desktop (menu-bar panels, overlays) report membership in whichever desktop is
+        // current, so they appear on the target as soon as we arrive. Only a window that did not exist before the
+        // switch means someone opened something there.
+        guard let id = spaces[index]["managedID"] as? NSNumber,
+              let arrived = windowsOnDesktop(id, screen:screen) else { return "desktop-inventory" }
+        if !arrived.subtracting(known).isEmpty { return "desktop-became-busy" }
     }
     return "selected:" + uuid
 }
