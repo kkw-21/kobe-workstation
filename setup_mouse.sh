@@ -30,7 +30,12 @@ echo "==> Building"
 
 echo "==> Installing to $install_dir"
 /bin/mkdir -p "$install_dir"
-/bin/cp .build/MouseBridge .build/WorkstationPeer "$install_dir/"
+# Each binary arrives as a new file. Written over the copy that is running,
+# macOS refuses to start it again (its signature no longer matches the file).
+for binary in MouseBridge WorkstationPeer; do
+  /bin/cp ".build/$binary" "$install_dir/$binary.new"
+  /bin/mv -f "$install_dir/$binary.new" "$install_dir/$binary"
+done
 if [[ -f "$config_dir/mouse.conf" ]] && /usr/bin/grep -q -- '->' "$config_dir/mouse.conf"; then
   # The older table went through Options+ placeholder shortcuts.
   /bin/mv "$config_dir/mouse.conf" "$config_dir/mouse.conf.placeholders"

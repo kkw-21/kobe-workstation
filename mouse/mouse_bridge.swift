@@ -167,6 +167,7 @@ func reloadConfigIfChanged() {
     buttons = config.buttons
     wantedSetup = config.hidppSetup
     actionLog("mouse: loaded \(buttons.count) button(s) from \(mouseConfigPath)")
+    DispatchQueue.main.async { syncEventTap() }
 }
 
 func mappedAction(_ name: String, in mappings: [MouseButton]) -> String? {
@@ -243,6 +244,25 @@ let tapCallback: CGEventTapCallBack = { _, type, event, _ in
 }
 
 nonisolated(unsafe) var eventTap: CFMachPort?
+nonisolated(unsafe) var eventTapSource: CFRunLoopSource?
+
+/// Main thread. Only the older placeholder table needs the keyboard watched.
+/// With every button read straight from the mouse there is no tap, so no
+/// keystroke on this Mac waits for this process to let it through.
+func syncEventTap() {
+    let wanted = stateQueue.sync { buttons.contains { $0.placeholder != nil } }
+    if wanted, eventTap == nil, AXIsProcessTrusted() {
+        if startEventTap() { actionLog("mouse: watching for placeholder shortcuts") }
+    } else if !wanted, let tap = eventTap {
+        CGEvent.tapEnable(tap: tap, enable: false)
+        if let source = eventTapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        CFMachPortInvalidate(tap)
+        eventTap = nil
+        eventTapSource = nil
+        stateQueue.sync { pendingByKeyCode.removeAll() }
+        actionLog("mouse: no placeholder shortcuts in mouse.conf, keyboard left alone")
+    }
+}
 
 func startEventTap() -> Bool {
     let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
@@ -256,6 +276,7 @@ func startEventTap() -> Bool {
     ) else { return false }
     eventTap = tap
     let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+    eventTapSource = source
     CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
     CGEvent.tapEnable(tap: tap, enable: true)
     return true
@@ -377,17 +398,19 @@ let screenAnnouncer = ScreenAnnouncer()
 screenAnnouncer.start()
 
 // Accessibility is what lets the bridge press keys for an action, and what the
-// placeholder tap needs. Without it, keep retrying so the grant takes effect
+// placeholder tap needs. Without it, keep checking so the grant takes effect
 // by itself, with no restart.
-if startEventTap() {
+if AXIsProcessTrusted() {
     actionLog("mouse: ready (role=\(peerConfig.role))")
+    syncEventTap()
 } else {
     actionLog("mouse: cannot watch the keyboard yet - enable MouseBridge under Privacy & Security > Accessibility")
     let retryTimer = DispatchSource.makeTimerSource(queue: .main)
     retryTimer.schedule(deadline: .now() + 5, repeating: 5)
     retryTimer.setEventHandler {
-        if startEventTap() {
+        if AXIsProcessTrusted() {
             actionLog("mouse: ready (role=\(peerConfig.role))")
+            syncEventTap()
             retryTimer.cancel()
         }
     }
