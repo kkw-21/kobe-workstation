@@ -7,7 +7,7 @@ private let accent = Color(red:0.03,green:0.48,blue:0.45)
 struct WorkstationConsole: App {
     @StateObject private var model = ConsoleModel(service:Services(helper:Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/WorkstationTasks")))
     var body: some Scene {
-        Window("Workstation Console",id:"main") { ConsoleWindow(model:model) }
+        Window("菜板",id:"main") { ConsoleWindow(model:model) }
             .defaultSize(width:1020,height:690)
             .commands {
                 CommandMenu("Device") {
@@ -26,45 +26,58 @@ struct ConsoleWindow: View {
     @ObservedObject var model: ConsoleModel
     @StateObject private var liveDesktop = LiveDesktop()
     @State private var preview = false
-    @State private var destination: Destination = CommandLine.arguments.contains("--input-settings") ? .board(.inputs) : (Device.current == .max ? .board(.overview) : .device(Device.current))
+    // The workstation opens on the desktop layout. Anywhere else it can open is a tool, and then the tools are shown.
+    @State private var destination: Destination = CommandLine.arguments.contains("--input-settings") ? .board(.inputs) : (Device.current == .max ? .board(.layout) : .device(Device.current))
+    @State private var tools = CommandLine.arguments.contains("--input-settings") || Device.current != .max
     @State private var desktop = false
     private var devices: [Device] { Device.allCases.filter { $0 != .other || Device.current == .other } }
     var body: some View {
         NavigationSplitView {
             List(selection: Binding<Destination?>(get:{destination},set:{if let next=$0 {destination=next}})) {
-                Section("工作台") {
-                        ForEach(BoardSection.allCases.filter { Device.current == .max || $0 == .inputs }) { section in
+                if Device.current == .max {
+                    Section("工作台") {
+                        ForEach(BoardSection.home) { section in
                             Label(section.title,systemImage:section.icon).tag(Destination.board(section))
                         }
+                    }
                 }
-                Section("设备") {
+                // Input devices, the e-ink screen and each Mac's own page: there when needed, folded away otherwise.
+                Section(isExpanded:$tools) {
+                    ForEach(BoardSection.tools.filter { Device.current == .max || $0 == .inputs }) { section in
+                        Label(section.title,systemImage:section.icon).tag(Destination.board(section))
+                    }
                     ForEach(devices) { device in
                         HStack(spacing:10) {
                             Image(systemName:device.symbol).frame(width:23)
                             VStack(alignment:.leading,spacing:2) {
                                 Text(device.rawValue).fontWeight(.medium)
-                                Text(device == Device.current ? "This Mac" : device.role).font(.caption).foregroundStyle(.secondary)
+                                Text(device == Device.current ? "This Mac · 诊断" : device.role).font(.caption).foregroundStyle(.secondary)
                             }
                         }.padding(.vertical,4).tag(Destination.device(device))
                     }
-                }
+                } header: { Text("工具") }
             }
             .navigationSplitViewColumnWidth(min:160,ideal:186,max:220)
             .safeAreaInset(edge:.bottom) {
-                HStack { Image(systemName:"network"); Text("Workstation").font(.callout.weight(.medium)); Spacer() }
+                HStack { Image(systemName:"network"); Text("菜板").font(.callout.weight(.medium)); Spacer() }
                     .foregroundStyle(.secondary).padding(15)
             }
         } detail: {
             switch destination {
             case .board(let section):
                 VStack(alignment:.leading,spacing:0) {
-                    Text(section.title).font(.title.bold()).padding(.horizontal,18).padding(.vertical,12)
-                    if section == .overview {
-                        OverviewStrip { destination = .device($0) }
+                    if !section.ownsHeader {
+                        Text(section.title).font(.title.bold()).padding(.horizontal,18).padding(.vertical,12)
+                        Divider()
                     }
-                    Divider()
                     if section == .inputs { InputsView() }
-                    else { BoardPanel(panel:section.rawValue).id(section) }
+                    else { BoardPanel(panel:section.rawValue,navigate:{ destination = .board($0) }).id(section) }
+                }
+                .toolbar {
+                    // The empty band at the top of the workstation's two pages: who is calling, which agent is live.
+                    if BoardSection.home.contains(section) {
+                        ToolbarItem(placement:.principal) { LiveStripBar(open:openLetterRooms) }
+                    }
                 }
             case .device:
                 devicePage
@@ -85,6 +98,15 @@ struct ConsoleWindow: View {
         }
         .onChange(of:desktop) { _,value in
             if case .device = destination { model.taskPageActive = !value }
+        }
+    }
+    /// From the live strip: the Letter Rooms page, at a room or the public room when a hash is given.
+    private func openLetterRooms(_ hash: String?) {
+        if destination == .board(.letterRooms) {
+            NotificationCenter.default.post(name:LiveStripRoute.notification, object:hash ?? "")
+        } else {
+            LiveStripRoute.pendingHash = hash
+            destination = .board(.letterRooms)
         }
     }
     private var devicePage: some View {
@@ -191,7 +213,7 @@ struct ConsoleWindow: View {
                     ContentUnavailableView("Screen Sharing",systemImage:"rectangle.on.rectangle",description:Text("Open this Mac’s desktop to work in its graphical session."))
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
-            }.navigationTitle("Workstation Console")
+            }.navigationTitle("菜板")
         .toolbar {
             if model.device == Device.current {
                 Button { preview=true } label:{Label("Preview window",systemImage:"macwindow")}.help("Capture a local window")
