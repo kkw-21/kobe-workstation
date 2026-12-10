@@ -45,9 +45,31 @@ func quoted(_ path: String) -> String {
     "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
+/// Asked every few seconds, so it reads the process table itself and starts
+/// no shell. The kernel keeps the first 16 characters of a name, as pgrep sees.
 func isRunning(_ processName: String) -> Bool {
-    !shell("/usr/bin/pgrep -x \(processName)").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    var name = [CChar](repeating: 0, count: 64)
+    func matches(_ pid: pid_t) -> Bool {
+        guard proc_name(pid, &name, UInt32(name.count)) > 0 else { return false }
+        let found = String(cString: name)
+        return found == processName || found == String(processName.prefix(16))
+    }
+    // A bridge keeps its process for days: look at the one found last time
+    // before reading the whole table.
+    runningLock.lock()
+    let last = runningPIDs[processName]
+    runningLock.unlock()
+    if let last, matches(last) { return true }
+    var pids = [pid_t](repeating: 0, count: 8192)
+    let count = Int(proc_listallpids(&pids, Int32(MemoryLayout<pid_t>.size * pids.count)))
+    let found = count > 0 ? pids.prefix(count).first { $0 > 0 && matches($0) } : nil
+    runningLock.lock()
+    runningPIDs[processName] = found
+    runningLock.unlock()
+    return found != nil
 }
+private let runningLock = NSLock()
+nonisolated(unsafe) private var runningPIDs: [String: pid_t] = [:]
 
 /// The last few kilobytes of a log, as lines.
 func tailLines(_ path: String, bytes: UInt64 = 8192) -> [String] {
@@ -690,7 +712,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             badgeDot.layer?.backgroundColor = (busy != nil || status.healthy ? NSColor.systemOrange : .systemRed).cgColor
         }
         statusItem.button?.toolTip = "Kobe Workstation - \(busy ?? (status.healthy ? "running" : "needs attention"))"
-        panel.update(status, busy: busy)
+        // The panel is rebuilt only while someone can see it; opening the menu
+        // rebuilds it first (menuNeedsUpdate).
+        if menuOpen { panel.update(status, busy: busy) }
         // What the panel shows, as text, for checking from a terminal.
         let peerLine = status.peer.map { "peer \($0.encoded) age_ms=\(status.peerAgeMs)" } ?? "peer none"
         let rttLine = status.rttMs.map { "rtt_ms=\($0)" } ?? "rtt_ms=-"
@@ -698,7 +722,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .write(toFile: "\(installDir)/menu.status", atomically: true, encoding: .utf8)
     }
 
+    private var menuOpen = false
+    func menuWillOpen(_ menu: NSMenu) { if menu === self.menu { menuOpen = true } }
+    func menuDidClose(_ menu: NSMenu) { if menu === self.menu { menuOpen = false } }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
+        panel.update(status, busy: busy)
         menu.removeAllItems()
         menu.addItem(panelItem)
         menu.addItem(.separator())
@@ -883,6 +912,15 @@ func open(path: String, asText: Bool = false) {
     }
 }
 
+// The board client only exchanges requests; it must not claim GUI focus.
+if CommandLine.arguments.count == 6, CommandLine.arguments[1] == "--board-space" {
+    peerChannel = 2
+    let a = CommandLine.arguments
+    let result = a[2] == "local" ? BoardSpaceInbox.request(a[3], a[4], a[5]) : switchFromBoard(a[2], a[3], a[4], a[5])
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:result))
+    exit(0)
+}
+
 let app = NSApplication.shared
 
 // --snapshot <file.png>: draw the status panel once into a PNG and exit, to
@@ -912,13 +950,6 @@ if let flag = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.ar
     exit(0)
 }
 
-if CommandLine.arguments.count == 6, CommandLine.arguments[1] == "--board-space" {
-    peerChannel = 2
-    let a = CommandLine.arguments
-    let result = a[2] == "local" ? BoardSpaceInbox.request(a[3], a[4], a[5]) : switchFromBoard(a[2], a[3], a[4], a[5])
-    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:result))
-    exit(0)
-}
 
 signal(SIGPIPE, SIG_IGN)
 let delegate = AppDelegate()

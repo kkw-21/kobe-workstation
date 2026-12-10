@@ -1,12 +1,20 @@
 # Kobe Workstation
 
-One set of Bluetooth devices, several Macs, no re-pairing.
+Kobe Workstation is for people who work across several Macs and displays every
+day. You might edit code on a MacBook, leave a build running on a Mac mini, and
+keep a terminal session open on a second monitor. The console shows how your
+displays and macOS Spaces are arranged. Move the pointer to the other Mac and
+your configured mouse buttons and VN11 remote shortcuts follow it.
 
-Every Bluetooth device stays paired with one main Mac. Keyboard and mouse
-already reach the other Mac through Apple's Universal Control. This repo covers
-what Universal Control does not carry: devices whose buttons are translated by
-software on the main Mac, starting with the VN11 remote. Their actions follow
-the mouse, so a button press lands on whichever Mac you are working on.
+**适合谁用**　如果你常年在多台 Mac、多块屏幕之间工作，比如在 MacBook 上写代码、
+在 Mac mini 上跑构建，又在另一块屏幕查看终端，这套工具就是为这样的桌面准备的。
+你可以查看各台 Mac 的屏幕和桌面，让同一套鼠标侧键和遥控器操作跟着指针走。
+
+Start with the [Console guide](console/README.md) to build the Apple silicon
+app and explore the desktop overview. For a first two-Mac setup, follow
+[Setup](#setup) to pair a sender and receiver. The keyboard and pointer move
+between Macs through Apple’s Universal Control. The workstation bridge routes
+the extra button actions.
 
 ## Why this is needed
 
@@ -250,3 +258,8 @@ the working example.
 ## Echo 账户与双机会话
 
 [在配对的另一台 Mac 上更新、登录并验证 Ticket 绑定](ECHO-PEER-UPDATE.md)。
+
+## License
+
+Kobe Workstation source code is available under the [MIT License](LICENSE.md).
+The adapted noswoosh code retains its [original MIT notice](menu/licenses/noswoosh.txt).

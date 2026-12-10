@@ -106,6 +106,15 @@ func deskOverviewVisible() -> Bool {
     }
 }
 
+func currentSpaceID(on display:String, main:Bool) -> String? {
+    let rows = CGSCopyManagedDisplaySpaces(CGSMainConnectionID()) as? [[String:Any]] ?? []
+    let row = rows.first { entry in
+        let id = entry["Display Identifier"] as? String
+        return id == display || (main && id == "Main")
+    }
+    return (row?["Current Space"] as? [String:Any]).flatMap(deskSpaceID)
+}
+
 /// One reading of this Mac. Main thread only (NSScreen). Coordinates are
 /// AppKit's: points, y growing upward, origin at the main display.
 func deskRead(verifyWindows: Bool = true) -> [String: Any] {
@@ -141,18 +150,21 @@ func deskRead(verifyWindows: Bool = true) -> [String: Any] {
         displays.append(display)
     }
     displays.sort { ($0["x"] as? Int ?? 0, $0["y"] as? Int ?? 0) < ($1["x"] as? Int ?? 0, $1["y"] as? Int ?? 0) }
-    return ["notchRelay":1, "overview": inOverview || (verifyWindows && deskOverviewVisible()), "snapshotVersion": 1, "desktopActions": 1, "emptyDesktop":1, "closeAndReturn":1, "claudeCodeTab":2, "spaceControl": AXIsProcessTrusted(), "machine": deskMachineName(), "rev": installedVersion(), "displays": displays]
+    return ["notchRelay":1, "overview": inOverview || (verifyWindows && deskOverviewVisible()), "closeAndReturn": 1, "emptyDesktop": 1, "claudeCodeTab": 2, "snapshotVersion": 1, "desktopActions": 1, "spaceControl": AXIsProcessTrusted(), "machine": deskMachineName(), "rev": installedVersion(), "displays": displays]
 }
 
 private let deskLock = NSLock()
 nonisolated(unsafe) private var deskLocal: Data?
+nonisolated(unsafe) private var deskReadAt: Double = 0
 
 /// Main thread: take a fresh reading for the other threads to use.
 func deskRefresh() {
+    let sampledAt = Date().timeIntervalSince1970
     var reading = deskRead()
     if let usage = usageReading() { reading["usage"] = usage }     // account usage rides along (usage.swift)
     guard let data = try? JSONSerialization.data(withJSONObject: reading, options: [.sortedKeys]) else { return }
     deskLock.lock()
+    deskReadAt = sampledAt
     deskLocal = data
     deskLock.unlock()
 }
@@ -187,10 +199,11 @@ nonisolated(unsafe) private var deskPosted: [String: (reading: Data, at: Date)] 
 
 private final class DeskFlag: @unchecked Sendable { var ok = false }
 
-private func deskPost(_ slot: String, _ reading: Data, local: Bool) {
+private func deskPost(_ slot: String, _ reading: Data, local: Bool, sampledAt: Double? = nil) {
     if let last = deskPosted[slot], last.reading == reading, Date().timeIntervalSince(last.at) < 30 { return }
     guard var object = (try? JSONSerialization.jsonObject(with: reading)) as? [String: Any],
           let url = URL(string: peerConfig.boardURL + "/api/board/machine") else { return }
+    object["sampledAt"] = sampledAt
     object["local"] = local
     guard let body = try? JSONSerialization.data(withJSONObject: object) else { return }
     var request = URLRequest(url: url, timeoutInterval: 2)
@@ -214,7 +227,10 @@ private func deskPost(_ slot: String, _ reading: Data, local: Bool) {
 /// an older one never answers, and unanswered requests would make the link
 /// look down.
 func deskReport(askPeer: Bool) {
-    if let own = deskLocalReading() { deskPost("local", own, local: true) }
+    deskLock.lock()
+    let (own, sampledAt) = (deskLocal, deskReadAt)
+    deskLock.unlock()
+    if let own { deskPost("local", own, local:true, sampledAt:sampledAt) }
     guard askPeer, let reply = PeerSender.shared.request(type: "desk", body: "-"),
           let reading = Data(base64Encoded: reply) else { return }
     deskPost("peer", reading, local: false)

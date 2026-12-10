@@ -29,9 +29,36 @@ private final class AccessoryTarget {
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: lane)
         timer.schedule(deadline: .now(), repeating: .milliseconds(150), leeway: .milliseconds(15))
-        timer.setEventHandler { [weak self] in self?.refresh() }
+        timer.setEventHandler { [weak self] in self?.tick() }
         self.timer = timer
         timer.resume()
+    }
+
+    private var rests = 0
+
+    /// Asks at the full rate only while there is a pointer to follow: someone
+    /// is at this Mac's keyboard or mouse, or the pointer moved on that Mac a
+    /// moment ago (Universal Control hides this Mac's own input while the
+    /// pointer is away). Otherwise it asks every couple of seconds, which is
+    /// enough to notice the pointer moving over there; a press always asks
+    /// for itself.
+    private func tick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if accessoryPersonIsHere() || now - (sample.motion ?? -.infinity) < 20 {
+            rests = 0
+        } else {
+            rests += 1
+            guard rests >= 13 else { return }
+            rests = 0
+        }
+        refresh()
+    }
+
+    /// True when the last answer is too old to send a press by.
+    func stale(at now: Double) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return now - heard >= 1
     }
 
     func refresh(_ group: DispatchGroup? = nil) {
@@ -54,6 +81,11 @@ private final class AccessoryTarget {
             heard = end
         }
     }
+}
+
+/// Input this Mac itself received in the last few seconds.
+private func accessoryPersonIsHere() -> Bool {
+    CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!) < 20
 }
 
 private func controlledViewer() -> String? {
@@ -132,7 +164,12 @@ final class AccessoryRouter {
         guard accessoryButtonAllowed(button, channel: peerChannel) else { return false }
         let group = DispatchGroup()
         for target in targets { target.refresh(group) }
-        _ = group.wait(timeout: .now() + .milliseconds(65))
+        // After a quiet spell nothing recent is known about a Mac that has not
+        // answered yet, so this one press waits for it as long as a press may.
+        if group.wait(timeout: .now() + .milliseconds(65)) == .timedOut,
+           targets.contains(where: { $0.stale(at: ProcessInfo.processInfo.systemUptime) }) {
+            _ = group.wait(timeout: .now() + .milliseconds(185))
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let local = PeerPointer.shared.movementIdleMs.map { now - Double($0) / 1000 } ?? -.infinity
         let samples = targets.map { ($0, $0.sample) }
