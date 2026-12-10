@@ -1,0 +1,289 @@
+// Mouse bridge: makes a mouse's custom buttons follow the pointer across Macs.
+// Moved from mouse/mouse_bridge.swift (the MouseBridge executable's main file).
+//
+// The bridge reads the extra buttons straight from the mouse (see HIDPP.swift) and runs each
+// button's action on whichever Mac has the pointer, using the peer link. Logi Options+ is not
+// needed and must not be running: it would act on the same buttons, so the bridge stands down
+// while it is.
+//
+// What changed in the move:
+//   - The config arrives from ConfigStore the moment it changes. The 2-second "has mouse.conf
+//     changed" timer is gone.
+//   - The keyboard event tap exists only while the config has an old placeholder line
+//     ("<button> = <combo> -> <action>", for a Mac that keeps Options+), as in main (069be9d).
+//     With every button read straight from the mouse, no keystroke waits on this process.
+//   - Every press is reported (`onPress`) so the hub hears of it; nothing is written to disk.
+
+import ApplicationServices
+import Dispatch
+import Foundation
+
+private let modifierMask: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
+
+public final class MouseBridge {
+    public static let shared = MouseBridge()
+
+    // stateQueue guards the small shared state and is only ever held briefly: the
+    // event tap waits on it for every keystroke. Actions (which can take seconds)
+    // run on workQueue instead.
+    private let stateQueue = DispatchQueue(label: "caiban.mouse.state")
+    private let workQueue = DispatchQueue(label: "caiban.mouse.work")
+    private var buttons: [MouseButton] = []
+    private var wantedSetup = HIDPPSetup()
+    private var pendingByKeyCode: [CGKeyCode: String] = [:]
+    private var lastFired: [String: Date] = [:]
+    /// Taps read from the mouse that are waiting for, or in the middle of, their
+    /// action. The same tap again meanwhile is dropped: it was made before the
+    /// first one had shown anything, and with an action that toggles (Mission
+    /// Control) it would undo it. Swipes are not held back: two in a row are meant.
+    private var inFlight = Set<String>()
+    private var eventTap: CFMachPort?
+    private var eventTapSource: CFRunLoopSource?
+    private var router: AccessoryRouter?
+    private let announcer = ScreenAnnouncer()
+
+    /// (button, where it ran: "local" | "peer" | "from-peer" | "unassigned" | "dropped", action or "")
+    public var onPress: ((String, String, String) -> Void)?
+    public var onStatus: (([String: Any]) -> Void)?
+    public private(set) var isStarted = false
+
+    /// New buttons, now. Safe from any thread.
+    public func apply(_ config: MouseConfig) {
+        stateQueue.sync {
+            buttons = config.buttons
+            wantedSetup = config.hidppSetup
+        }
+        actionLog("mouse: \(config.buttons.count) button(s) in effect")
+        HIDPPManager.shared.refreshNow()
+        DispatchQueue.main.async { [self] in syncEventTap() }
+    }
+
+    func action(named name: String) -> String? {
+        stateQueue.sync { mappedAction(name, in: buttons) }
+    }
+
+    /// With placeholders, the same press can arrive twice (once locally, once
+    /// from the other Mac) if Universal Control carries a placeholder across by
+    /// itself. Buttons read straight from the mouse arrive once, so a quick double
+    /// press of those is real and must not be dropped.
+    private func shouldFire(_ name: String) -> Bool {
+        stateQueue.sync {
+            let now = Date()
+            let usesPlaceholders = buttons.contains { $0.placeholder != nil }
+            if usesPlaceholders, let last = lastFired[name], now.timeIntervalSince(last) < 0.25 { return false }
+            lastFired[name] = now
+            return true
+        }
+    }
+
+    func performLocal(_ name: String, origin: String) {
+        guard shouldFire(name) else { onPress?(name, "dropped", ""); return }
+        guard let action = action(named: name) else {
+            actionLog("mouse: no action for '\(name)' in the mouse config")
+            onPress?(name, "unassigned", "")
+            return
+        }
+        runAction(action, label: "mouse \(name) (\(origin))")
+        onPress?(name, origin == "local" ? "local" : "from-peer", action)
+    }
+
+    func handleLocalPress(_ name: String) {
+        if router?.forward(name) == true {
+            actionLog("mouse \(name) -> handled by the other Mac")
+            HIDPPManager.shared.pulse("other_mac")
+            onPress?(name, "peer", "")
+            return
+        }
+        performLocal(name, origin: "local")
+    }
+
+    /// A press another Mac handed over (peer link channel 1).
+    public func performFromPeer(_ name: String) {
+        workQueue.async { [self] in performLocal(name, origin: "from the other Mac") }
+    }
+
+    // MARK: - Event tap for placeholder shortcuts
+
+    private static let tapCallback: CGEventTapCallBack = { _, type, event, _ in
+        let bridge = MouseBridge.shared
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap = bridge.eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return Unmanaged.passUnretained(event)
+        }
+        let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+        let flags = event.flags.intersection(modifierMask)
+
+        return bridge.stateQueue.sync { () -> Unmanaged<CGEvent>? in
+            if type == .keyDown {
+                if bridge.pendingByKeyCode[keyCode] != nil { return nil }  // auto-repeat
+                guard let button = bridge.buttons.first(where: { $0.placeholder?.keyCode == keyCode && $0.placeholder?.flags == flags }) else {
+                    return Unmanaged.passUnretained(event)
+                }
+                bridge.pendingByKeyCode[keyCode] = button.name
+                return nil
+            }
+            // keyUp: the modifiers may already be released, so match by key alone.
+            guard let name = bridge.pendingByKeyCode.removeValue(forKey: keyCode) else {
+                return Unmanaged.passUnretained(event)
+            }
+            // Wait for Options+ to release the placeholder's modifiers, so they do
+            // not leak into the real action.
+            bridge.workQueue.asyncAfter(deadline: .now() + .milliseconds(40)) { bridge.handleLocalPress(name) }
+            return nil
+        }
+    }
+
+    private func startEventTap() -> Bool {
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: MouseBridge.tapCallback,
+            userInfo: nil
+        ) else { return false }
+        eventTap = tap
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        eventTapSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return true
+    }
+
+    /// Main thread. Only the older placeholder table needs the keyboard watched.
+    /// With every button read straight from the mouse there is no tap, so no
+    /// keystroke on this Mac waits for this process to let it through.
+    /// Also called from the agent's slow check, so a grant given later takes effect by itself.
+    public func syncEventTap() {
+        guard isStarted else { return }
+        let wanted = stateQueue.sync { buttons.contains { $0.placeholder != nil } }
+        if wanted, eventTap == nil, AXIsProcessTrusted() {
+            if startEventTap() { actionLog("mouse: watching for placeholder shortcuts") }
+        } else if !wanted, let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            if let source = eventTapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+            CFMachPortInvalidate(tap)
+            eventTap = nil
+            eventTapSource = nil
+            stateQueue.sync { pendingByKeyCode.removeAll() }
+            actionLog("mouse: no placeholder shortcuts in the config, keyboard left alone")
+        }
+    }
+
+    public var keyboardTapInstalled: Bool { eventTap != nil }
+
+    // MARK: - Start
+
+    /// Opens the mice (shared, never exclusive) and starts reading their buttons.
+    /// `readsDevices` is false on a Mac that only takes presses from another one.
+    public func start(config: MouseConfig, router: AccessoryRouter, readsDevices: Bool, followPeer: Bool) {
+        guard !isStarted else { return }
+        isStarted = true
+        self.router = router
+        stateQueue.sync {
+            buttons = config.buttons
+            wantedSetup = config.hidppSetup
+        }
+        guard readsDevices else {
+            actionLog("mouse: accessory receiver ready, no local input tap")
+            return
+        }
+        // Buttons read straight from the mouse this Mac is connected to.
+        HIDPPManager.shared.setup = { [self] in stateQueue.sync { wantedSetup } }
+        HIDPPManager.shared.onStatus = { [self] status in onStatus?(status) }
+        HIDPPManager.shared.onButton = { [self] name in
+            guard !name.hasSuffix("_tap") || stateQueue.sync(execute: { inFlight.insert(name).inserted }) else {
+                actionLog("mouse \(name) ignored: the same press is still being carried out")
+                return
+            }
+            workQueue.async { [self] in
+                handleLocalPress(name)
+                stateQueue.sync { _ = inFlight.remove(name) }
+            }
+        }
+        HIDPPManager.shared.start()
+        announcer.start(followPeerVia: followPeer ? router.legacySender : nil)
+        DispatchQueue.main.async { [self] in
+            syncEventTap()
+            actionLog("mouse: ready (buttons read from the mouse\(keyboardTapInstalled ? ", placeholder tap on" : ""))")
+        }
+    }
+}
+
+// MARK: - Screen arrivals (haptic pulse for the screen the pointer arrives on)
+
+/// Gives every screen a pulse of its own, so the hand knows which screen the
+/// pointer has reached without the eyes looking for it: this Mac's built-in
+/// screen and its external display, and the same two on the other Mac, where
+/// the pointer goes through Universal Control.
+///
+/// Where the pointer is comes from PointerSampler, the same answer a button
+/// press is sent by. This only decides when to say so: the pulse is for where
+/// the pointer ends up. One sweep can cross several screens; each change
+/// restarts a short wait, and only the screen the pointer is on when the wait
+/// runs out is announced, once.
+final class ScreenAnnouncer {
+    private let queue = DispatchQueue(label: "caiban.mouse.arrivals")
+    /// The screen the last pulse was for ("here:<id>" or "there:<id>").
+    private var announced: String?
+    /// The screen the pointer has reached since, waiting out `settleMs`.
+    private var arrival: (screen: String, events: [String])?
+    private var changes = 0
+    private let settleMs = 250
+
+    func start(followPeerVia sender: PeerSender?) {
+        PointerSampler.shared.observe { [self] from, to in
+            queue.async { [self] in changed(from, to) }
+        }
+        if let sender {
+            PointerSampler.shared.followPeer(ask: { sender.askPointer() }, while: { HIDPPManager.shared.canPulse })
+        }
+        let now = PointerSampler.shared.current
+        queue.async { [self] in if announced == nil { announced = screen(now).name } }
+    }
+
+    /// A screen's name here, and the config line for its pulse.
+    private func screen(_ place: PeerPlace) -> (name: String, pulse: String?) {
+        switch place {
+        case .here(let id):
+            return ("here:\(id)", CGDisplayIsBuiltin(id) != 0 ? "here.builtin" : "here.external")
+        case .there(let id?, let builtin):
+            // An older receiver does not say whether the display is built in.
+            // On an Apple silicon Mac the built-in screen is display 1.
+            return ("there:\(id)", builtin ?? (id == 1) ? "there.builtin" : "there.external")
+        case .there(nil, _):
+            return ("there:?", nil)
+        }
+    }
+
+    private func changed(_ from: PeerPlace, _ to: PeerPlace) {
+        let reached = screen(to)
+        guard HIDPPManager.shared.canPulse else {
+            // No mouse to tell: just keep up, so nothing is announced late.
+            announced = reached.name
+            arrival = nil
+            return
+        }
+        switch (from, to) {
+        case (.there, .here): actionLog("pointer: back on this Mac")
+        case (.here, .there): actionLog("pointer: moved to the other Mac")
+        case (.here, .here): actionLog("pointer: moved to another display")
+        case (.there(let before, _), .there(let now, _)):
+            if before != nil, before != now { actionLog("pointer: moved to another display on the other Mac") }
+        }
+        let previous = arrival?.screen ?? announced
+        guard reached.name != previous else { return }
+        let changedMac = previous.map { $0.hasPrefix("here") != reached.name.hasPrefix("here") } ?? false
+        arrival = (reached.name, (reached.pulse.map { [$0] } ?? []) + [changedMac ? "switch_mac" : "switch_screen"])
+        changes += 1
+        let mine = changes
+        queue.asyncAfter(deadline: .now() + .milliseconds(settleMs)) { [self] in
+            guard mine == changes, let settled = arrival else { return }
+            arrival = nil
+            guard settled.screen != announced else { return }
+            announced = settled.screen
+            HIDPPManager.shared.pulse(settled.events)
+        }
+    }
+}

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: replace __HOME__ with the home folder when installing (see MIGRATION.md). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.caiban.agent</string>
+  <key>ProgramArguments</key>
+  <array><string>__HOME__/Library/Application Support/Caiban/CaibanAgent</string></array>
+  <key>WorkingDirectory</key><string>__HOME__/Library/Application Support/Caiban</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>15</integer>
+  <!-- Input handling: never throttle its timers. Only in the login (GUI) session, which owns the devices. -->
+  <key>ProcessType</key><string>Interactive</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Application Support/Caiban/agent.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Application Support/Caiban/agent.log</string>
+</dict>
+</plist>
