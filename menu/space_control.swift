@@ -48,13 +48,9 @@ private func flickSpace(direction: Int, at point: CGPoint) -> Bool {
 
 private func quickSelect(_ display: String, _ screen: CGDirectDisplayID, _ space: String) -> Bool {
     let bounds = CGDisplayBounds(screen)
-    guard let original = CGEvent(source:nil)?.location else { return false }
-    let moved = !bounds.contains(original)
-    let point = moved ? CGPoint(x:bounds.midX,y:bounds.midY) : original
-    if moved && CGWarpMouseCursorPosition(point) != .success { return false }
-    defer {
-        if moved, CGEvent(source:nil)?.location == point { CGWarpMouseCursorPosition(original) }
-    }
+    // The Dock follows the physical pointer. Let selectDesktop use its
+    // display-specific fallback when the user is working on another screen.
+    guard let cursor = CGEvent(source:nil)?.location, bounds.contains(cursor) else { return false }
     let spaces = liveSpaces(display)
     guard var index = spaces.firstIndex(where: { $0["current"] as? Bool == true }),
           let destination = spaces.firstIndex(where: { $0["uuid"] as? String == space }) else { return false }
