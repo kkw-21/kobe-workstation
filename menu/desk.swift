@@ -42,24 +42,24 @@ func windowID(_ el:AXUIElement) -> CGWindowID? {
     return windowNumber(el,&id) == .success && id != 0 ? id : nil
 }
 
-// Space type describes the container. Confirm the exact owning window before
-// reporting an app as full screen, including when the app has other windows.
-private func confirmedFullscreen(_ space: [String: Any]) -> Bool {
-    guard space["type"] as? Int == 4,
-          let pid = space["pid"] as? pid_t, pid > 0,
-          let owner = space["fs_wid"] as? CGWindowID, owner != 0,
-          AXIsProcessTrusted() else { return false }
-    let tiles = (space["TileLayoutManager"] as? [String: Any])?["TileSpaces"] as? [[String: Any]]
-    if let tiles, tiles.count > 1 { return false }
-    let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 0.12)
-    var value: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
-          let windows = value as? [AXUIElement],
-          let window = windows.first(where: { windowID($0) == owner }) else { return false }
-    AXUIElementSetMessagingTimeout(window, 0.12)
-    return AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &value) == .success
-        && value as? Bool == true
+// A full-screen Space (type 4) lists its windows in TileSpaces: one tile for a
+// full-screen app, two for Split View. Accessibility cannot confirm them: an
+// app's AX window list leaves out its full-screen window while that Space is
+// off screen, so such a Space was only recognised while it was the one in
+// view. WindowServer lists the window with its owner on every Space, and
+// needs no privacy grant for that.
+private func fullscreenApps(_ space: [String: Any]) -> [String] {
+    guard space["type"] as? Int == 4 else { return [] }
+    let listed = (space["TileLayoutManager"] as? [String: Any])?["TileSpaces"] as? [[String: Any]] ?? []
+    return (listed.isEmpty ? [space] : listed).compactMap { tile -> String? in
+        guard let pid = tile["pid"] as? pid_t, pid > 0,
+              let owner = (tile["TileWindowID"] ?? tile["fs_wid"]) as? CGWindowID, owner != 0,
+              let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], owner) as? [[String: Any]])?.first,
+              info[kCGWindowOwnerPID as String] as? pid_t == pid else { return nil }
+        let name = tile["appName"] as? String ?? NSRunningApplication(processIdentifier: pid)?.localizedName
+            ?? info[kCGWindowOwnerName as String] as? String
+        return name.map { String($0.prefix(40)) }
+    }
 }
 
 func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
@@ -144,7 +144,12 @@ func deskRead(verifyWindows: Bool = true) -> [String: Any] {
             // Older peers and desktop actions use this bit to protect non-user Spaces.
             let special = space["type"] as? Int != 0
             var reading: [String: Any] = ["uuid": uuid, "managedID": (space["ManagedSpaceID"] ?? space["id64"]) as? NSNumber ?? 0, "fullscreen": special, "current": uuid == current]
-            if special && verifyWindows && !inOverview { reading["appFullscreen"] = confirmedFullscreen(space) }
+            if special && verifyWindows {
+                // "app" names what fills the Space; two names are a Split View.
+                let apps = fullscreenApps(space)
+                reading["appFullscreen"] = apps.count == 1
+                if !apps.isEmpty { reading["app"] = apps.joined(separator: " + ") }
+            }
             return reading
         }
         displays.append(display)

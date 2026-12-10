@@ -518,6 +518,17 @@ final class HIDPPManager {
             hidppLog("\(mouse.name): thumb wheel handed back to macOS")
         }
 
+        // The MX Master 4 SE uses SmartShift Enhanced for its physical ratchet.
+        if mouse.productID == "b042", let shift = featureIndex(mouse, 0x2111) {
+            if let previous = call(mouse, shift, 1)?.first,
+               previous == 1 || call(mouse, shift, 2, [1]) != nil,
+               call(mouse, shift, 1)?.first == 1 {
+                hidppLog("\(mouse.name): vertical wheel free-spin verified (previous mode \(previous))")
+            } else {
+                hidppLog("\(mouse.name): vertical wheel free-spin could not be verified")
+            }
+        }
+
         var dpiNote = ""
         if let sensor = featureIndex(mouse, 0x2201) {
             if let dpi = wanted.dpi[mouse.productID] ?? wanted.dpi["*"] {
