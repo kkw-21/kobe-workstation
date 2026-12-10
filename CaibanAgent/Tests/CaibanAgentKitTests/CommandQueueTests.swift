@@ -108,9 +108,11 @@ final class CommandQueueTests: XCTestCase {
         XCTAssertEqual(try plan("space.create", ["display_id": "D-UUID"]).action, "create")
         XCTAssertEqual(try plan("space.close", ["display_id": "D-UUID", "space_uuid": "S1"]).action, "close-and-return/S1")
         XCTAssertEqual(try plan("space.close", ["display_id": "D-UUID", "space_uuid": "S1", "return_to_neighbor": false]).action, "close/S1")
+        XCTAssertEqual(CommandRouter.summary(["reading": [:], "selected": "S0"])["selected"] as? String, "S0")
         XCTAssertEqual(try plan("window.open", ["app": "codex", "display_id": "D-UUID", "space_uuid": "S1", "ticket": ["id": "T", "title": "t"]]).action, "codex/S1")
         XCTAssertEqual(try plan("window.open", ["app": "claude", "display_id": "D-UUID", "space_uuid": "S1"]).action, "claude-code-tab/S1")
-        XCTAssertEqual(try plan("window.open", ["app": "claude", "mode": "window", "display_id": "D-UUID", "space_uuid": "S1"]).action, "claude/S1")
+        XCTAssertEqual(try plan("window.open", ["app": "claude", "mode": "window", "display_id": "D-UUID", "space_uuid": "S1"]).action, "claude-code-tab/S1", "Claude always opens as a Code tab now")
+        XCTAssertEqual(try plan("space.switch", ["display_id": "D-UUID", "empty": true]).action, "empty-desktop")
         // Another Mac: over the peer link, its display UUID passed through untouched.
         XCTAssertEqual(try plan("space.switch", ["machine": "Echo", "display_id": "THEIR-DISPLAY", "space_uuid": "S9"], hasPeer: true),
                        .init(side: "peer", machine: "Echo", display: "THEIR-DISPLAY", action: "S9"))

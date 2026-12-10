@@ -3,10 +3,15 @@ import Foundation
 /// Hub commands -> the modules that carry them out.
 ///
 ///   space.switch   {machine?, display_id, space_uuid}
+///                  or {machine?, display_id, empty: true}: go to the nearest desktop with no window
+///                  on it (the result names it in `selected`; errors: no-empty-desktop,
+///                  empty-unconfirmed, desktop-became-busy:<App>,<App>)
 ///   space.create   {machine?, display_id}
-///   space.close    {machine?, display_id, space_uuid, return_to_neighbor?: true}
-///   window.open    {app: "codex"|"claude", machine?, display_id, space_uuid, ticket?: {id, title},
-///                   mode?: "code-tab"|"window" (claude only, default code-tab)}
+///   space.close    {machine?, display_id, space_uuid}: removes that desktop and lands on its
+///                  neighbour (`selected`). `return_to_neighbor` is still accepted and changes nothing.
+///   window.open    {app: "codex"|"claude", machine?, display_id, space_uuid, ticket?: {id, title}}
+///                  Claude always opens as a Code tab (a new session in the workspace window on that
+///                  desktop, or a new session window when there is none). `mode` is accepted and ignored.
 ///   config.apply   {device_kind: "mouse"|"vn11", version, config: {…}}
 ///
 /// `display_id` is the display's UUID as the snapshots give it (`uuid`), or its number (`id`).
@@ -24,7 +29,7 @@ public final class CommandRouter {
         self.afterAction = afterAction
     }
 
-    static let defaultTimeouts: [String: TimeInterval] = ["space.switch": 10, "space.create": 12, "space.close": 15, "window.open": 35]
+    static let defaultTimeouts: [String: TimeInterval] = ["space.switch": 12, "space.create": 12, "space.close": 15, "window.open": 35]
 
     /// Called on the hub client's queue. Returns at once.
     public func handle(_ command: HubMessage.Command) {
@@ -101,14 +106,13 @@ public final class CommandRouter {
         }
         let action: String
         switch command.kind {
-        case "space.switch": action = try space()
+        case "space.switch": action = payload["empty"] as? Bool == true ? "empty-desktop" : try space()
         case "space.create": action = "create"
         case "space.close": action = (payload["return_to_neighbor"] as? Bool == false ? "close/" : "close-and-return/") + (try space())
         case "window.open":
-            switch (text("app"), text("mode")) {
-            case ("codex", _): action = "codex/" + (try space())
-            case ("claude", "window"): action = "claude/" + (try space())
-            case ("claude", nil), ("claude", "code-tab"): action = "claude-code-tab/" + (try space())
+            switch text("app") {
+            case "codex": action = "codex/" + (try space())
+            case "claude": action = "claude-code-tab/" + (try space())
             default: throw ConfigError("app is codex or claude")
             }
         default: throw ConfigError("unknown-kind")
