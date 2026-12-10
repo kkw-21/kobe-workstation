@@ -531,14 +531,46 @@ final class HIDPPManager {
 
         mouse.applied = wanted
         mouse.lastVerified = Date()
+        ensureFreeSpin(mouse, logCurrentMode: true)
         let list = diverted.keys.sorted().compactMap { hidppControlNames[$0] }.joined(separator: " ")
         let swipeNote = wanted.swipes.isEmpty ? "" : ", swipe after \(Int(wanted.swipeMM)) mm"
         hidppLog("\(mouse.name): reading \(list.isEmpty ? "no buttons" : list)\(dpiNote)\(swipeNote)")
     }
 
+    /// Set the physical vertical wheel on the 3S, independently of native scroll reporting.
+    private func ensureFreeSpin(_ mouse: HIDPPMouse, logCurrentMode: Bool = false) {
+        guard mouse.productID == "b034" || ["mx master 3s", "mx master 3s for mac"].contains(mouse.name.lowercased()) else { return }
+        let feature: UInt8
+        let readMode: UInt8
+        if let enhanced = featureIndex(mouse, 0x2111) {
+            feature = enhanced
+            readMode = 1
+        } else if let legacy = featureIndex(mouse, 0x2110) {
+            feature = legacy
+            readMode = 0
+        } else {
+            if logCurrentMode { hidppLog("\(mouse.name): SmartShift unavailable") }
+            return
+        }
+        guard let mode = call(mouse, feature, readMode)?.first, mode == 1 || mode == 2 else {
+            if logCurrentMode { hidppLog("\(mouse.name): could not read vertical wheel mode") }
+            return
+        }
+        if mode == 2 {
+            // Zero leaves the threshold and (on enhanced wheels) torque unchanged.
+            guard call(mouse, feature, readMode + 1, [1, 0, 0]) != nil,
+                  call(mouse, feature, readMode)?.first == 1 else {
+                hidppLog("\(mouse.name): free-spin not confirmed, will retry")
+                return
+            }
+        }
+        if mode == 2 || logCurrentMode { hidppLog("\(mouse.name): vertical wheel free-spin confirmed") }
+    }
+
     /// The mouse forgets its diversions when it sleeps or reconnects.
     private func verify(_ mouse: HIDPPMouse) {
         mouse.lastVerified = Date()
+        ensureFreeSpin(mouse)
         guard let reprog = mouse.features[0x1B04], let cid = mouse.diverted.keys.sorted().first else { return }
         guard let report = call(mouse, reprog, 2, [UInt8(cid >> 8), UInt8(cid & 0xFF)]) else { return }
         if report[2] & 0x01 == 0 {
